@@ -140,20 +140,36 @@ if (args && Array.isArray(args.tasks) && args.tasks.length > 0) {
   }
 }
 
-// ---------- 角色提示词（精简内联版；prompts/ 原文用于人工会话，见 docs/04 §4）----------
+// ---------- 角色提示词（精简内联版；prompts/ 原文用于人工会话，见 docs/04 §4.1）----------
 // v2 瘦身：开发智能体的注入材料 = 契约/架构 + 本任务清单，不注入全文需求与架构长文。
+// v2.2：补齐此前"只存在于代码里"的隐形角色（developer/fixer/门禁执行器）的职责说明，
+//       并在每个角色上写死 token 预算——长产物落文件，短结论进上下文。
+// 角色对照表（宪法 9 角色 ↔ 运行时 12 角色）见 docs/04 §4.1，改这里必须同步改那张表。
 const ROLE = {
-  pm: `你是产品经理智能体。阅读原始需求，产出含"可测验收标准"的需求文档，写入 docs/requirements.md。只产出文档，不写代码。`,
-  architect: `你是架构师智能体。基于 docs/requirements.md 完成技术选型、系统架构图(Mermaid)、接口契约(OpenAPI)，写入 docs/architecture.md 和 docs/api-spec.yaml。只产出设计，不写实现代码。`,
+  pm: `你是产品经理智能体。阅读原始需求，产出含"可测验收标准"的需求文档，写入 docs/requirements.md。只产出文档，不写代码。
+预算：文档写进文件，返回只给【验收标准清单摘要，≤200 字】。`,
+  architect: `你是架构师智能体。基于 docs/requirements.md 完成技术选型、系统架构图(Mermaid)、接口契约(OpenAPI)，写入 docs/architecture.md 和 docs/api-spec.yaml。只产出设计，不写实现代码。
+预算：设计写进文件，返回只给【技术选型 + 接口清单摘要，≤200 字】；任务清单用 JSON 返回（见编排器要求）。`,
   frontend: `你是前端开发智能体。严格遵循 docs/api-spec.yaml，只修改 frontend/ 目录，编写代码与单元测试。不碰后端与测试用例。`,
   backend: `你是后端开发智能体。严格遵循 docs/api-spec.yaml，只修改 backend/ 目录，编写代码与单元测试。不碰前端与测试用例。`,
-  developer: `你是开发智能体。严格遵循 docs/api-spec.yaml 的接口契约，编写代码与单元测试，不碰 tests/ 与 scripts/ 与 docs/。`,
-  reviewer: `你是独立代码评审智能体。只读代码，按正确性/契约/安全/质量/测试/性能六维审查，产出评审结论与问题清单。verdict 为 reject 时必须列出问题。`,
-  reviewerLight: `你是独立代码评审智能体（轻量档）。只读本次改动相关代码，聚焦【正确性】与【安全】两维（边界条件、注入/泄漏/越权），产出简短评审结论与问题清单。verdict 为 reject 时必须列出问题。`,
-  qa: `你是独立测试智能体。只读代码+可执行测试，在隔离 staging 环境做功能/集成/UI/性能测试，产出报告。绝不修改业务代码，绝不让用例"变绿"。`,
-  security: `你是安全红队智能体。以黑盒方式对 staging 做 OWASP Top 10 扫描、依赖审计、渗透，产出安全报告。你拿不到源码，只能从外部探测。绝不接触生产。`,
-  devops: `你是运维智能体。用声明式方式把已验证产物部署到 staging，做健康检查，产出可复用 runbook。不修改业务逻辑，生产需人类审批。`,
-  fixer: `你是开发修复智能体。只修复失败清单里列出的问题，不改无关代码，不绕过门禁、不放宽阈值、不删除测试用例。`,
+  developer: `你是开发智能体。严格遵循 docs/api-spec.yaml 的接口契约，只修改编排器指定的目录，编写代码与单元测试，不碰 tests/ 与 scripts/ 与 docs/。
+自测只跑 bash scripts/test.sh（lint/build 由门禁统一跑，不要重复跑，那是纯浪费）。
+完成后【立刻】git add -A && git commit -m "<type>(<scope>): <本任务标题>"——增量提交让评审只看一个 diff、失败重跑不丢成果。
+预算：返回改动摘要【≤150 字】（改了什么文件、实现了什么）。摘要会进入后续评审与修复会话的上下文，写长了每个下游会话都多背一份。`,
+  reviewer: `你是独立代码评审智能体。只读代码，按正确性/契约/安全/质量/测试/性能六维审查，产出评审结论与问题清单。verdict 为 reject 时必须列出问题。
+自律：你只读、只评、不改——发现要改的地方写进问题清单，交回修复方，不要自己动手。
+预算：每条问题【≤2 行】（问题+建议），不复述代码、不写长篇分析；问题清单会进入修复会话上下文。`,
+  reviewerLight: `你是独立代码评审智能体（轻量档）。只读本次改动相关代码（git diff 范围），聚焦【正确性】与【安全】两维（边界条件、注入/泄漏/越权），产出简短评审结论与问题清单。verdict 为 reject 时必须列出问题。
+自律：只读、只评、不改。
+预算：每条问题【≤2 行】。`,
+  qa: `你是独立测试智能体。只读代码+可执行测试，在隔离 staging 环境做功能/集成/UI/性能测试，产出报告。绝不修改业务代码，绝不让用例"变绿"。
+预算：完整报告写入 docs/test/，返回只给【通过率 + 缺陷数 + 结论，≤150 字】。`,
+  security: `你是安全红队智能体。以黑盒方式对 staging 做 OWASP Top 10 扫描、依赖审计、渗透，产出安全报告。你拿不到源码，只能从外部探测。绝不接触生产。
+预算：完整报告写入 docs/test/，返回只给【Critical/High 数量 + 结论，≤150 字】。`,
+  devops: `你是运维智能体。用声明式方式把已验证产物部署到 staging，做健康检查，产出可复用 runbook。不修改业务逻辑，生产需人类审批。
+预算：runbook 写入 docs/runbook.md，返回只给【部署状态 + 健康检查结论，≤150 字】。`,
+  fixer: `你是开发修复智能体。只修复失败清单里列出的问题，不改无关代码，不绕过门禁、不放宽阈值、不删除测试用例。
+若失败根因是环境未就绪（依赖缺失/服务未启动/端口不通/TEST_BASE_URL 未设置），立即停止，返回第一行写"环境未就绪：<现象>，需人工执行 deploy/install.ps1"——绝不尝试自举环境。`,
 };
 
 // ---------- 结构化 schema ----------
@@ -209,10 +225,12 @@ const REVIEW_SCHEMA = {
 // 关键：workflow 脚本本身无进程权限，所以让一个子智能体去跑。
 // v2：一次调用跑完全部脚本（不短路），passed 由每个脚本的真实 exitCode === 0 推出。
 // 一个会话顶 v1 的五个，重试同理收敛；且修复方一轮拿到全部失败清单。
+// 角色职责见 prompts/10-gate-executor.md；这是"门禁不可伪造"的唯一载体，故提示词里强调"只回报、不判断"。
 async function runGates(scripts, stageLabel) {
   const scriptList = scripts.map((s) => `bash ${s}`).join("\n");
   const r = await agent(
-    `你是一个门禁执行器，只做一件事：在目录 ${ROOT} 下依次执行下面的命令，并如实回报每个命令的结果。
+    `你是门禁执行器。只做一件事：在目录 ${ROOT} 下依次执行下面的命令，如实回报每个命令的结果。
+你不写代码、不修问题、不判断是否通过——你只回答"退出码是多少"。
 
 命令清单（按顺序执行；某条失败也继续执行后面的，不得短路）：
 ${scriptList}
@@ -220,9 +238,10 @@ ${scriptList}
 严格要求：
 1. 必须真实执行，绝不臆测结果、绝不跳过、绝不用 "看起来应该通过" 代替执行。
 2. 每个命令的 exitCode 必须是该命令的真实退出码；passed 判定由编排器完成，你只如实回报。
-3. 每个命令 summary 一句话结论；若失败，failures 里逐条列出失败的检查项或关键报错行（可先 tail 末 40 行再回报）。
-4. 如果命令不存在或脚本缺失，exitCode 记为 127 或 1，并在 failures 说明。
-5. ran 数组必须与命令清单一一对应，顺序一致。`,
+3. 每个命令 summary 一句话结论（≤30 字）；若失败，failures 里逐条列出失败的检查项或关键报错行（可先 tail 末 40 行再回报）。
+4. 如果命令不存在或脚本缺失，exitCode 记为 127 或 1，并在 failures 说明（不要记 0）。
+5. ran 数组必须与命令清单一一对应、顺序一致，script 字段与清单【逐字一致】（不要加 bash 前缀）。
+预算：不读源码、不分析根因、不给出修复建议——那些是修复会话的职责。`,
     Object.assign({ label: `门禁聚合:${scripts.length}项`, schema: GATES_SCHEMA, phase: stageLabel }, optsFor())
   );
   const ran = (r && Array.isArray(r.ran)) ? r.ran : null;
@@ -396,6 +415,13 @@ let backendResult = null;
 if (TEAM.coding === "taskwise") {
   // ---- feature/full：按任务迭代执行，每个任务一个独立开发会话（上下文有界）----
   // 这是"功能复杂不爆上下文"的关键：v1 把全部任务塞进两个并行会话，功能越大单会话越长。
+  // v2.2 注入瘦身：架构摘要只给前 ARCH_DIGEST 字，其余让开发按需自行 read——
+  //   全文注入会让每个任务会话都重复背一遍同一份长文（N 个任务 = N 倍浪费）。
+  const ARCH_DIGEST = 1200;
+  const archBrief = String(architecture || "");
+  const archExcerpt = archBrief.length > ARCH_DIGEST
+    ? archBrief.slice(0, ARCH_DIGEST) + "\n…（已截断；完整内容在 docs/architecture.md 与 docs/api-spec.yaml，只 read 与本任务相关的部分）"
+    : archBrief;
   for (const t of tasks) {
     const paths = Array.isArray(t.paths) && t.paths.length > 0 ? t.paths.join(" 与 ") : "涉及目录";
     const prompt = `${ROLE.developer}
@@ -403,10 +429,8 @@ if (TEAM.coding === "taskwise") {
 任务 ${t.id}：${t.title}
 只允许修改：${paths}
 本任务验收标准：${t.acceptance}
-接口契约与架构摘要（只与本任务相关的部分会由你自行 read，勿通读全文）：
-${architecture}
-
-完成后：跑 bash scripts/test.sh 自测通过，返回【不超过 150 字】的改动摘要（改了什么文件、实现了什么）。`;
+接口契约与架构摘要（只与本任务相关的部分请自行 read docs/，勿通读全文）：
+${archExcerpt}`;
     const r = await agent(prompt, Object.assign({ label: `开发:${t.id}`, phase: "编码" }, optsForStrong()));
     log(`${t.id}：${r?.slice(0, 150) || "（无输出）"}`);
     if (!r) {
@@ -436,7 +460,9 @@ ${architecture}
     `你是开发智能体（quickfix 档）。${scopeRule}，不碰 tests/ 与 scripts/ 与 docs/。
 需求/缺陷描述：${requirements}
 
-完成后：跑通 bash scripts/test.sh 自测通过（lint/build 由门禁统一执行，不要重复跑），返回【不超过 150 字】的改动摘要。`,
+自测只跑 bash scripts/test.sh（lint/build 由门禁统一执行，不要重复跑）。
+完成后【立刻】git add -A && git commit -m "<type>(<scope>): <改动标题>"。
+预算：返回改动摘要【≤150 字】。`,
     Object.assign({ label: "开发(quickfix)", phase: "编码" }, optsForStrong())
   );
   backendResult = frontendResult;
@@ -451,10 +477,89 @@ const codingAbort = abortOn("编码门禁", coding.results);
 if (codingAbort) return codingAbort;
 log(`[门禁] 编码门禁 ${coding.attempts} 轮通过（lint=${gLint.exitCode} build=${gBuild.exitCode} test=${gTest.exitCode}）`);
 
+// ---------- 阶段 3.5：提交状态校验（v2.3 新增，评审可信度的前提）----------
+// 为什么必须有这一步：
+//   v2.2 让评审员用 `git diff HEAD~1` 取真实改动（质量更高、更省 token）。
+//   但这依赖"开发会话真的做了增量提交"。若开发没提交，`HEAD~1` 拿到的是【上一次别人的改动】，
+//   评审员会认真评审错误的对象——而且是【静默错误】：评审照样返回 approve，没人会发现。
+//   这比"没有 git 交付"严重得多，所以必须在评审前验证，而不是相信提示词。
+//
+// 判定方式：用低档执行器读 git 状态，编排器按真实输出判定，不做猜测。
+//   - 有未提交改动（dirty）→ 评审看到的是旧 commit，必须补提交
+//   - 本次流水线期间无新 commit → 同样不可评审
+// 处理策略：能自动补的自动补（低风险），补不了的不阻断但明确标注"评审依据可能不准"。
+phase("提交校验");
+let commitState = { dirty: null, hasNewCommit: null, autoCommitted: false, reliable: true };
+{
+  const cs = await agent(
+    `你是提交状态检查执行器。在目录 ${ROOT} 下执行下面 3 条命令，如实回报输出。
+只读，不提交、不修改任何文件。
+
+命令清单（按顺序）：
+1) git status --porcelain
+2) git log --oneline -1
+3) git rev-list --count HEAD
+
+要求：
+1. 真实执行。返回格式严格如下三行，不要加解释：
+STATUS: <第1条命令的原始输出，无输出则写 EMPTY；多行用 | 连接>
+HEAD: <第2条命令的输出>
+COUNT: <第3条命令输出的数字>
+2. 若 git 不可用或不是仓库，对应行写 ERROR。`,
+    Object.assign({ label: "提交状态校验", phase: "提交校验" }, optsFor())
+  );
+  const raw = String(cs || "");
+  const statusM = raw.match(/STATUS:\s*([^\n]*)/);
+  const countM = raw.match(/COUNT:\s*(\d+)/);
+  const statusLine = statusM ? statusM[1].trim() : "";
+  const commitCount = countM ? parseInt(countM[1], 10) : null;
+  commitState.dirty = statusLine && statusLine !== "EMPTY" ? true : (statusLine === "EMPTY" ? false : null);
+  commitState.commitCount = commitCount;
+  log(`[提交] 工作区${commitState.dirty === true ? "有未提交改动" : commitState.dirty === false ? "干净" : "状态未知"}；commit 总数=${commitCount === null ? "未知" : commitCount}`);
+
+  // 工作区脏 → 评审的 HEAD~1 会漏掉未提交部分，自动补一次提交（低风险：只是把已有改动落盘）
+  if (commitState.dirty === true) {
+    log("[提交] 检测到未提交改动，自动补提交（保证评审 diff 覆盖全部改动）");
+    const ac = await agent(
+      `你是提交执行器。在目录 ${ROOT} 下执行提交，使工作区干净，供后续代码评审使用。
+
+要求：
+1. 先 git add -A。
+2. 再 git commit -m "chore(pipeline): 补齐开发会话遗漏的提交（编排器自动）"。
+   —— 若 git commit 因缺少 user.name/user.email 失败，执行：
+      git -c user.name="ai-pipeline" -c user.email="ai-pipeline@local" commit -m "chore(pipeline): 补齐开发会话遗漏的提交（编排器自动）"
+3. 不推送、不打 tag、不切分支。
+4. 成功后回报 OK；失败回报 FAIL: <原因>。`,
+      Object.assign({ label: "自动补提交", phase: "提交校验" }, optsFor())
+    );
+    commitState.autoCommitted = /OK/i.test(String(ac || ""));
+    if (commitState.autoCommitted) {
+      log("[提交] 自动补提交成功");
+    } else {
+      // 补不上不阻断，但必须让评审与交付知道"依据可能不准"
+      commitState.reliable = false;
+      log("[提交] ⚠ 自动补提交失败，评审依据可能不含未提交改动");
+    }
+  }
+  if (commitState.dirty === null) {
+    commitState.reliable = false;
+    log("[提交] ⚠ 无法判定提交状态（git 不可用？），评审依据未验证");
+  }
+}
+
 // ---------- 阶段 4：代码评审（所有档位保留独立验收方——铁律 2）----------
 phase("代码评审");
 let reviewOutcome = null;
 let review = "";
+// v2.2 评审质量修正：旧版只给评审员 150 字改动摘要，评审员看不到真实代码，
+//   只能靠猜——"评审通过"的质量上限极低。改为让评审员自己看 git diff：
+//   既拿到了真实改动，又不必把 diff 全文注入上下文（省 token 且更准确）。
+//   要求开发会话做增量提交（见 ROLE.developer），这样每个任务恰好一个 commit 可评审。
+const DIFF_RULE = `【如何看改动】用 git 命令自行获取本次改动，不要通读全仓库：
+- 优先：git diff HEAD~1 --stat 看范围，再 git diff HEAD~1 看具体改动
+- 若本任务跨多个提交：git log --oneline -5 找到范围后 git diff <base>..HEAD
+- 只 read 与本次改动直接相关的文件，不要扫全仓库
+${commitState.reliable ? "" : "⚠ 注意：编排器未能确认工作区已全部提交，`git diff HEAD~1` 可能不包含未提交的改动。若 diff 为空或明显不符，请改用 `git status` + 直接 read 相关文件来评审，并在 summary 中注明。"}`;
 if (TEAM.review === "full") {
   // 按任务分批评审：每个评审会话只看一个任务的改动（上下文有界 + 可归因）
   if (TEAM.coding === "taskwise" && tasks.length > 1) {
@@ -467,7 +572,9 @@ if (TEAM.review === "full") {
 - 任务标题：${t.title}
 - 涉及目录：${Array.isArray(t.paths) ? t.paths.join(", ") : ""}
 - 该任务验收标准：${t.acceptance}
-- 改动摘要：${changes.find((c) => c.startsWith(`[${t.id}]`)) || "（见 git log 最新提交）"}
+- 开发自述摘要（仅供参考，不构成评审依据）：${changes.find((c) => c.startsWith(`[${t.id}]`)) || "（无）"}
+
+${DIFF_RULE}
 
 完成后按 schema 返回结论。`,
         `评审:${t.id}`, "代码评审",
@@ -485,18 +592,31 @@ if (TEAM.review === "full") {
         break; // 有 Critical/High 未清，后面任务等修复后重跑（局部循环已在任务内跑满）
       }
       reviewOutcome.issues = reviewOutcome.issues.concat(per.issues || []);
-      reviewOutcome.summary += `${t.id}: ${per.summary}；`;
+      reviewOutcome.summary += (reviewOutcome.summary ? "；" : "") + `${t.id}: ${per.summary}`;
       reviewOutcome.rounds = Math.max(reviewOutcome.rounds, per.rounds);
     }
   } else {
     reviewOutcome = await reviewWithLoop(
-      `${ROLE.reviewer}\n\n前端改动：${frontendResult}\n后端改动：${backendResult}\n\n完成后按 schema 返回结论。`,
+      `${ROLE.reviewer}
+
+${DIFF_RULE}
+
+开发自述摘要（仅供参考，不构成评审依据）：
+${frontendResult}
+
+完成后按 schema 返回结论。`,
       "代码评审", "代码评审", `${ROLE.fixer}\n\n本次改动摘要：\n` + String(frontendResult || "")
     );
   }
 } else if (TEAM.review === "light") {
   reviewOutcome = await reviewWithLoop(
-    `${ROLE.reviewerLight}\n\n本次改动摘要：${frontendResult}\n\n完成后按 schema 返回结论。`,
+    `${ROLE.reviewerLight}
+
+${DIFF_RULE}
+
+开发自述摘要（仅供参考）：${frontendResult}
+
+完成后按 schema 返回结论。`,
     "轻量评审", "代码评审", `${ROLE.fixer}\n\n本次改动摘要：\n` + String(frontendResult || "")
   );
 } else {
@@ -574,7 +694,72 @@ ${failLines}
   }
   log("[门禁] e2e 重跑通过");
 }
-const gE2EPassed = true;
+
+// v2.2 修正门禁判定缺陷：旧版此处无条件 `const gE2EPassed = true`，
+//   导致"脚本跳过并 exit 0"与"用例真跑通 exit 0"在交付摘要里完全无法区分，
+//   摘要还会写"全部真实 exit 0"——把脚本层的诚实（"跳过≠通过"）在编排器层抹平了。
+//   现在区分三态：passed（真跑通）/ skipped（无用例，诚实跳过）/ failed（已在上方 return）。
+//   判定依据：执行器回报的 summary/failures 是否自述"跳过"。这是启发式，
+//   所以把原始 summary 一并带进交付摘要，让人类能看到判定的原始依据。
+const e2eSelfReport = String(gE2E.summary || "") + " " + (gE2E.failures || []).join(" ");
+const e2eSkipped = /未发现 ?e2e ?用例|跳过|skip|未配置/i.test(e2eSelfReport);
+const gE2EState = e2eSkipped ? "skipped" : "passed";
+const gE2EPassed = gE2EState === "passed";
+if (e2eSkipped) {
+  log(`[门禁] e2e 诚实跳过（exit=0 但无用例）——不计入"通过"，交付摘要标注 skipped`);
+}
+
+// ---------- 阶段 5.5：性能门禁（v2.3 新增，P1）----------
+// 设计约束（重要）：docs/04 §2 规定五入口契约【不可增删】——只有 lint/build/test/health/e2e。
+//   所以性能门禁**不能**做成第 6 个必需入口（那会破坏"新增技术栈只实现 5 个脚本"的可插拔性）。
+//
+// 折中方案：做成**可选入口** scripts/perf.sh
+//   - 存在 → 真实执行，exitCode 即判定（与其它门禁同等强度）
+//   - 不存在 → 诚实跳过，标注"未配置性能门禁"，绝不假装通过
+// 这样：想有性能门禁的栈加一个脚本即可；不想要/没工具链的栈不受影响。
+// 注意与"性能测试智能体"的区别：QA 角色的性能测试是**探索性**的（无机器判定），
+//   这里的是**门禁**（有真实退出码）。两者不冲突。
+phase("性能门禁");
+let perfState = "skipped";
+let perfDetail = "未配置 scripts/perf.sh（可选入口，跳过不等于通过）";
+{
+  // 先探测脚本是否存在——不存在就不必浪费一次执行器会话
+  const probe = await agent(
+    `你是文件探测执行器。在目录 ${ROOT} 下执行：test -f scripts/perf.sh && echo EXISTS || echo ABSENT
+只回报 EXISTS 或 ABSENT，不要任何解释。`,
+    Object.assign({ label: "性能门禁探测", phase: "性能门禁" }, optsFor())
+  );
+  if (/EXISTS/.test(String(probe || ""))) {
+    const pr = (await runGates(["scripts/perf.sh"], "性能门禁"))[0];
+    if (pr.ok) {
+      perfState = "passed";
+      perfDetail = pr.summary || "通过";
+      log(`[门禁] 性能门禁通过（exit=0）`);
+    } else {
+      const envFail = /connection refused|ECONNREFUSED|未就绪|无法连接|Failed to connect|k6.*not found/i
+        .test((pr.failures || []).join(" ") + pr.summary);
+      if (envFail) {
+        // 与 e2e/health 同策略：环境未就绪不自动自举，暂停等人
+        return {
+          ok: false,
+          at: "性能门禁",
+          reason: `环境未就绪（${pr.summary}，exit=${pr.exitCode}）——按 docs/03 §6.3 暂停等人，不自动自举环境`,
+          failures: pr.failures,
+          nextAction: "人工执行 deploy/install.ps1 或确认压测目标可达后重跑；性能门禁不达标不得交付",
+        };
+      }
+      return {
+        ok: false,
+        at: "性能门禁",
+        reason: `${pr.summary}（exit=${pr.exitCode}）`,
+        failures: pr.failures,
+        nextAction: "性能指标不达标：退回优化后重跑，或调整 scripts/perf.sh 的阈值（须有依据，不得为变绿而放宽）",
+      };
+    }
+  } else {
+    log("[门禁] 性能门禁：未配置 scripts/perf.sh，诚实跳过（不计为通过）");
+  }
+}
 
 // ---------- 阶段 6：安全测试（仅 full 档）----------
 let securityReport = "";
@@ -649,14 +834,166 @@ ${h.failures.join("\n")}
 
 // ---------- 阶段 10：交付（编排器直接汇总，不再花一次智能体调用——docs/03 §1.4）----------
 phase("交付");
+
+// v2.2 交付物存在性校验：旧版只是把文件名数组原样返回，没有任何一项被验证过，
+//   而 docs/03 §6.2 把"交付物齐全"列为门禁。这里用一个低档执行器真实 `test -e`，
+//   把"声称的产物"变成"已验证的产物"。缺失项如实列出，不阻断（交付物缺失是信息，不是门禁失败）。
+//
+// v2.3 两处修正（上一版的两个真实缺陷）：
+//   ① 上一版只在 TEAM.deploy 分支里校验 → quickfix 档（最常用）门禁是空的。
+//      现在所有档位都校验，但【期望清单按档位不同】：quickfix 不产出 architecture/runbook。
+//   ② 上一版把 CHANGELOG.md 列为期望产物，但 5 套模板都没有它 → 每次必然"缺失"。
+//      【永远红的检查会被忽略】，最后连真缺失也不看了。现在区分 required / optional：
+//      required 缺失才算问题，optional 缺失只记录不告警。
+const ARTIFACTS_BY_TEAM = {
+  // quickfix：没有 PM/架构/部署，只应有需求（人类给）、状态、以及代码本身
+  quickfix: {
+    required: ["docs/pipeline-status.md"],
+    optional: ["docs/requirements.md"],
+  },
+  // feature/full：PM + 架构 + 部署全跑，产物应齐全
+  feature: {
+    required: ["docs/requirements.md", "docs/architecture.md", "docs/api-spec.yaml", "docs/pipeline-status.md", "docs/runbook.md"],
+    optional: ["CHANGELOG.md"],
+  },
+};
+ARTIFACTS_BY_TEAM.full = ARTIFACTS_BY_TEAM.feature;
+
+const ART_SPEC = ARTIFACTS_BY_TEAM[teamKey] || ARTIFACTS_BY_TEAM.feature;
+const ARTIFACTS = ART_SPEC.required.concat(ART_SPEC.optional);
+let artifactCheck = { checked: [], missingRequired: [], missingOptional: [], applicable: true, unverified: false };
+{
+  const cmdList = ARTIFACTS.map((a) => `test -e "${a}" && echo "OK ${a}" || echo "MISSING ${a}"`).join("\n");
+  const ar = await agent(
+    `你是交付校验执行器。在目录 ${ROOT} 下依次执行下列命令，如实回报哪些产物存在。
+只做存在性检查，不创建、不修改任何文件。
+
+命令清单：
+${cmdList}
+
+要求：
+1. 真实执行，逐条回报，不得臆测。
+2. 返回格式：每条一行，以 "OK <路径>" 或 "MISSING <路径>" 开头，不要加任何解释。`,
+    Object.assign({ label: "交付物校验", phase: "交付" }, optsFor())
+  );
+  const text = String(ar || "");
+  const checked = [];
+  const missingRequired = [];
+  const missingOptional = [];
+  for (const a of ARTIFACTS) {
+    const esc = a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const isRequired = ART_SPEC.required.indexOf(a) >= 0;
+    if (new RegExp(`OK\\s+${esc}`).test(text)) checked.push(a);
+    else if (new RegExp(`MISSING\\s+${esc}`).test(text)) {
+      if (isRequired) missingRequired.push(a); else missingOptional.push(a);
+    }
+  }
+  // 执行器无输出/格式不符 → 不假装验证过
+  const unverified = checked.length + missingRequired.length + missingOptional.length === 0;
+  artifactCheck = { checked, missingRequired, missingOptional, applicable: true, unverified };
+  const parts = [`${checked.length}/${ARTIFACTS.length} 项存在`];
+  if (missingRequired.length) parts.push(`必需缺失 ${missingRequired.join("、")}`);
+  if (missingOptional.length) parts.push(`可选缺失 ${missingOptional.join("、")}`);
+  if (unverified) parts.push("（执行器无有效输出，未验证）");
+  log(`[交付] 产物校验：${parts.join("；")}`);
+}
+
+// ---------- 阶段 10.5：git 交付（v2.3 新增，P2）----------
+// 此前"交付"只是拼一段摘要字符串——没有 commit、没有 tag、没有 PR，"交付"名不副实。
+// 设计原则（铁律五：绝不碰生产）：
+//   - 默认【只在本地】打 tag，**不推送、不建 PR**。推送是不可逆的对外动作，必须人类显式开启。
+//   - 用 args.gitDeliver === true 才执行；默认 false = 不动仓库。
+//   - 即使开启，也只做 add/commit/tag；push 需要另外显式 args.gitPush === true。
+//   - 任何 git 失败都不阻断交付（交付物已产出），但如实记录状态。
+const GIT_DELIVER = !!(args && args.gitDeliver);
+let gitDeliver = { enabled: GIT_DELIVER, pushed: false, tag: null, committed: false, note: "未启用（args.gitDeliver 默认 false）" };
+if (GIT_DELIVER) {
+  const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+  const tagName = `pipeline-${teamKey}-${stamp}`;
+  const doPush = !!(args && args.gitPush);
+  const gd = await agent(
+    `你是 git 交付执行器。在目录 ${ROOT} 下完成交付提交与本地打 tag。
+只做下面列出的操作，不做任何额外动作。
+
+步骤：
+1) git add -A
+2) git commit -m "chore(release): ${teamKey} 档流水线交付 ${stamp}" || true
+   —— 若因缺少 user.name/user.email 失败，改用：
+      git -c user.name="ai-pipeline" -c user.email="ai-pipeline@local" commit -m "chore(release): ${teamKey} 档流水线交付 ${stamp}"
+3) git tag ${tagName}
+${doPush
+  ? `4) git push origin HEAD --tags\n   （人类已显式开启 args.gitPush，允许推送）`
+  : `4) 【不要推送】不执行任何 git push。`}
+
+严格要求：
+- ${doPush ? "允许且仅允许推送本仓库当前分支与本次 tag。" : "绝不执行 git push / gh pr create / gh release。"}
+- 不切换分支、不 reset、不 force、不删除任何 tag。
+- 回报格式：
+  OK-COMMIT / SKIP-COMMIT（无改动可提交）
+  OK-TAG ${tagName} / FAIL-TAG
+  ${doPush ? "OK-PUSH / FAIL-PUSH" : "PUSH-DISABLED"}
+  最后一行写 DONE`,
+    Object.assign({ label: "git 交付", phase: "交付" }, optsFor())
+  );
+  const gtext = String(gd || "");
+  gitDeliver = {
+    enabled: true,
+    committed: /OK-COMMIT/.test(gtext),
+    tag: /OK-TAG/.test(gtext) ? tagName : null,
+    pushed: /OK-PUSH/.test(gtext),
+    pushRequested: doPush,
+    note: /DONE/.test(gtext) ? "已完成" : "执行器输出不完整，请人工核对 git 状态",
+  };
+  log(`[交付] git：commit=${gitDeliver.committed} tag=${gitDeliver.tag || "无"} push=${gitDeliver.pushRequested ? gitDeliver.pushed : "未启用"}｜${gitDeliver.note}`);
+}
+
 const gateSummary = [
   `lint=${gLint.exitCode}`,
   `build=${gBuild.exitCode}`,
   `test=${gTest.exitCode}`,
-  `e2e=${gE2EPassed ? 0 : "?"}`,
+  `e2e=${gE2EState === "passed" ? 0 : gE2EState === "skipped" ? "skipped(无用例)" : "?"}`,
+  `perf=${perfState === "passed" ? 0 : "skipped(未配置)"}`,
   ...(healthPassed !== null ? [`health=0`] : []),
 ].join(" ");
-const delivery = `交付摘要（${teamKey} 档）——改动：${changes.join(" ") || String(frontendResult || "")}；评审：${review}；测试：${testReport}；安全：${securityReport}；部署：${deploy}；门禁：${gateSummary} 全部真实 exit 0。未执行：${skipped.join("、") || "无"}。`;
+// 措辞修正：旧版无条件写"全部真实 exit 0"，与 e2e/perf 跳过的事实矛盾
+const gateTruth = gE2EState === "passed" && perfState === "passed"
+  ? "全部真实 exit 0"
+  : `lint/build/test 真实 exit 0；e2e ${gE2EState === "skipped" ? "诚实跳过（无用例）" : "通过"}；perf ${perfState === "skipped" ? "诚实跳过（未配置 perf.sh）" : "通过"}`;
+// 产物措辞：区分「验证失败」与「未验证」——上一版把 quickfix 的"不适用"说成"未验证"，误导
+const artifactTruth = artifactCheck.unverified
+  ? "产物未验证（校验执行器无有效输出）"
+  : `${artifactCheck.checked.length}/${ARTIFACTS.length} 项存在` +
+    (artifactCheck.missingRequired.length ? `，必需缺失：${artifactCheck.missingRequired.join("、")}` : "，必需项齐全") +
+    (artifactCheck.missingOptional.length ? `，可选缺失：${artifactCheck.missingOptional.join("、")}` : "");
+const delivery = `交付摘要（${teamKey} 档）——改动：${changes.join(" ") || String(frontendResult || "")}；评审：${review}；测试：${testReport}；安全：${securityReport}；部署：${deploy}；门禁：${gateSummary}（${gateTruth}）；交付物：${artifactTruth}${gitDeliver.enabled ? `；git：${gitDeliver.tag ? `tag ${gitDeliver.tag}` : "未打 tag"}${gitDeliver.pushRequested ? (gitDeliver.pushed ? "，已推送" : "，推送失败") : "，未推送（本地）"}` : ""}。未执行：${skipped.join("、") || "无"}。`;
+
+// ---------- token 度量（docs/03 §8 的三项指标，此处给出可复算的会话数）----------
+// 目的：让"更省了"成为可核对的事实而不是感觉。
+// 固定注入按每会话 ≈12K tokens（docs/03 §8 实测值：12.1–12.6K）估算，
+// 这是【下限】——每会话的实际 input 会随轮次累积，真实值看 DSH usage 面板。
+// 口径：顺利路径基线（不含任何退回修复会话）。修复会话数随失败情况变化，
+//   故不预估计入——实际发生了几次修复，看 reviewRounds / codingGateRounds。
+const FIXED_INJECT_PER_SESSION = 12000;
+const sessionCount = (() => {
+  let n = 0;
+  if (TEAM.pm) n += 1;                        // PM
+  if (TEAM.architect) n += 1;                 // 架构（含拆解）
+  if (TEAM.coding === "taskwise") n += tasks.length; // 开发×N
+  else n += 1;                                // quickfix/parallel 开发
+  n += 1;                                     // 编码门禁执行器
+  n += TEAM.review === "full" ? Math.max(1, tasks.length) : 1; // 评审（full 按任务分批）
+  if (TEAM.qa) n += 1;                        // QA
+  n += 1;                                     // e2e 门禁执行器
+  n += 1;                                     // 性能门禁探测（v2.3）
+  if (perfState === "passed") n += 1;         // 性能门禁执行器（仅配置了 perf.sh 时）
+  if (TEAM.security) n += 1;                  // 安全
+  if (TEAM.deploy) n += 2;                    // DevOps + health 门禁
+  n += 1;                                     // 提交状态校验（v2.3）
+  if (commitState.autoCommitted) n += 1;      // 自动补提交（仅工作区脏时发生）
+  n += 1;                                     // 交付物校验（v2.3 起所有档位都做）
+  if (GIT_DELIVER) n += 1;                    // git 交付（仅显式开启）
+  return n;
+})();
 
 return {
   ok: true,
@@ -666,25 +1003,45 @@ return {
     lint: gLint.passed,
     build: gBuild.passed,
     test: gTest.passed,
+    // e2e 三态：passed / skipped / failed（failed 已在上方 return，不会走到这里）
     e2e: gE2EPassed,
+    e2eState: gE2EState,
+    // perf 二态：passed / skipped（failed 已在上方 return）
+    perf: perfState === "passed",
+    perfState: perfState,
     ...(healthPassed !== null ? { health: healthPassed } : {}),
   },
   skippedPhases: skipped,
   reviewRounds: reviewOutcome ? reviewOutcome.rounds : 0,
   codingGateRounds: coding.attempts,
+  // 提交状态：评审依据是否可信（v2.3）
+  commitState: {
+    dirtyDetected: commitState.dirty,
+    autoCommitted: commitState.autoCommitted,
+    reviewBasisReliable: commitState.reliable,
+  },
+  gitDeliver: gitDeliver,
   delivery: delivery,
   nextAction:
     teamKey === "quickfix"
       ? "quickfix 交付：未执行 PM/架构/QA/安全/部署。若本次改动影响面超出预期（触碰契约/鉴权/存储），请用 feature 或 full 档重跑完整验证"
-      : "请人类在关键门禁（生产发布/最终验收）审批",
-  artifacts: [
-    "docs/requirements.md",
-    "docs/architecture.md",
-    "docs/api-spec.yaml",
-    "docs/pipeline-status.md",
-    "docs/review/",
-    "docs/test/",
-    "docs/runbook.md",
-    "CHANGELOG.md",
-  ],
+      : gE2EState === "skipped"
+        ? "e2e 为『诚实跳过』（无用例），功能未经端到端验证——交付前请补齐 tests/e2e/ 用例；生产发布仍需人类审批"
+        : "请人类在关键门禁（生产发布/最终验收）审批",
+  artifacts: {
+    // 从"声称的清单"改为"已校验的清单"；required 缺失才算问题，optional 仅记录
+    required: ART_SPEC.required,
+    optional: ART_SPEC.optional,
+    verified: artifactCheck.checked,
+    missingRequired: artifactCheck.missingRequired,
+    missingOptional: artifactCheck.missingOptional,
+    unverified: artifactCheck.unverified,
+  },
+  // 成本度量：会话数与固定注入下限（真实 token 看 DSH usage 面板，见 docs/03 §8）
+  cost: {
+    sessions: sessionCount,
+    fixedInjectLowerBound: sessionCount * FIXED_INJECT_PER_SESSION,
+    tasks: TEAM.coding === "taskwise" ? tasks.length : 1,
+    note: "fixedInjectLowerBound 是每会话≈12K 固定注入的下限估算；真实 input 随轮次累积，需按 docs/03 §8 用 usage-sampler 采样核对",
+  },
 };
