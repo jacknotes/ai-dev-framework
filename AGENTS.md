@@ -40,10 +40,14 @@
 
 ```powershell
 # 全量自检（语法 + 契约完整性 + 编码 + BOM + 换行符 + 吞码）
-powershell -ExecutionPolicy Bypass -File tools\verify-framework.ps1
+# 用启动器跑：它会先自动修所有 .ps1 的 BOM，再执行（见坑 4）
+powershell -ExecutionPolicy Bypass -File tools\run.ps1 verify
 ```
 
-最低要求：**25 个 `scripts/*.sh` 必须全部通过 `bash -n` 语法检查**，且每个模板的 5 个入口齐全。
+**为什么用 `run.ps1` 而不是直接跑 `verify-framework.ps1`**：编辑工具会吃掉 `.ps1` 的 BOM，
+直接跑可能因编码问题崩掉。启动器是纯 ASCII 的，永远不会因此失效，且会先把 BOM 修好。
+
+最低要求：**25 个必需 `scripts/*.sh`（另有 `perf.sh` / `rollback.sh` 可选）必须全部通过 `bash -n` 语法检查**，且每个模板的 5 个入口齐全。
 
 ---
 
@@ -68,36 +72,66 @@ Windows 上 `core.autocrlf=true` 会把 `.sh` 检出成 CRLF，bash 报 `$'\r': 
 
 ### 坑 4：`.ps1` 的 UTF-8 BOM 会被编辑工具悄悄吃掉
 
-**真实事故（2026-11-29）**：用编辑工具改 `tools/verify-framework.ps1` 里的一行，
-工具把文件重写成 **UTF-8 无 BOM**。结果 PowerShell 5.1 按系统 ANSI/GBK 解码中文，
+**真实事故（2026-11-29，共复发 4 次）**：用编辑工具改 `tools/verify-framework.ps1`，
+工具把文件重写成 **UTF-8 无 BOM**。PowerShell 5.1 按系统 ANSI/GBK 解码中文，
 报出 `The string is missing the terminator` —— **报错完全不指向编码**，
 而且这个文件恰好是"跑自检的那个脚本"，自检本身直接崩了。
 
 **最阴的地方**：丢 BOM 的文件**仍然是合法 UTF-8**，所以 UTF-8 合法性检查抓不到它。
 
-→ 规则：**含非 ASCII 字符的 `.ps1` 必须有 UTF-8 BOM**。纯 ASCII 脚本不强制（两种编码解码结果一致）。
-→ 自检已内置该检查（第 5 项，12 项 BOM 检查），并有负向测试证明它会红。
-→ **改完任何 `.ps1` 后，先确认 BOM 还在，再相信自检结果**：
+#### 为什么会崩（实测结论，不是猜测）
+
+含中文但无 BOM **不一定崩**，只输出乱码；**崩是有条件的**：
+某些中文字符按 GBK 解码后会变成 ASCII 的引号/反引号，吃掉字符串终止符。
+实测会崩的字符包括：`中 文 输 出 测 试 （ ） ： “ ” ’ ！ ？ 、 。 ； 【 】`。
+所以"上次改了没崩"不代表这次安全——**这是概率问题，不是确定性问题**。
+
+#### 根治方案：`tools/run.ps1`（纯 ASCII 启动器）
+
+**不要再用"记得检查 BOM"这种靠自觉的办法。** 正确做法是用启动器：
 
 ```powershell
-$b = [System.IO.File]::ReadAllBytes('tools\verify-framework.ps1')
-"BOM=$($b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF)"
+# 跑自检（会先自动修所有 .ps1 的 BOM，再执行）
+powershell -ExecutionPolicy Bypass -File tools\run.ps1 verify
+
+# 只修 BOM，不跑任何脚本
+powershell -ExecutionPolicy Bypass -File tools\run.ps1 check
+
+# 建项目（参数会转发）
+powershell -ExecutionPolicy Bypass -File tools\run.ps1 new-project -Name demo -Stack react-python -Path D:\ai\demo
 ```
 
-**丢了怎么办**——两种方式，任选：
+**为什么这样能根治**：`run.ps1` **本身是纯 ASCII**（自检会强制校验这一点）。
+纯 ASCII 文件无论有无 BOM，PowerShell 解码结果完全一致——**它不可能被这个问题破坏**。
+于是它永远能启动，永远能在运行其它脚本前把 BOM 修好。**鸡生蛋死循环被打破。**
+
+三道防线：
+
+| 防线 | 机制 | 拦住什么 |
+|---|---|---|
+| 1 | `tools/run.ps1` 纯 ASCII + 启动前自动修 BOM | 本地开发不再被卡住（自动修） |
+| 2 | 自检第 5 项：含中文的 `.ps1` 必须有 BOM | 坏文件被检出并报错 |
+| 3 | `.githooks/pre-commit` | 坏文件被提交进仓库（默认启用，见下） |
+
+启用提交钩子（新克隆的仓库需执行一次）：
 
 ```powershell
-# 方式一（推荐）：自检自动修复
-powershell -ExecutionPolicy Bypass -File tools\verify-framework.ps1 -Fix
+git config core.hooksPath .githooks
+```
 
-# 方式二：手动写回
+> **钩子只拦不修**：提交时自动改写文件会让"我提交的内容"和"实际入库的内容"不一致，
+> 这在 git 里极难排查。拦住并让人自己修，更可预测。
+
+#### 手工兜底（启动器也失效时）
+
+极少数情况（例如把 `run.ps1` 自己改坏了）：
+
+```powershell
+$p = 'tools\verify-framework.ps1'
+$text = [System.IO.File]::ReadAllText($p, [System.Text.UTF8Encoding]::new($false))
+$text = $text -replace "`r`n", "`n"
 [System.IO.File]::WriteAllText($p, $text, [System.Text.UTF8Encoding]::new($true))
 ```
-
-> **`-Fix` 的边界（重要）**：它只能修**其它** `.ps1`。
-> 如果丢 BOM 的恰好是 `verify-framework.ps1` 本身，PowerShell 已经无法正确解析它，
-> `-Fix` 跑不起来（先有鸡还是先有蛋）——此时只能用手动方式或 `git checkout` 恢复。
-> 这个坑我踩过两次，**改完自检脚本后第一件事就是确认它自己的 BOM**。
 
 > 注意 `git show HEAD:file > out` 在 PowerShell 5.1 里会写成 UTF-16，**不能用它来比对原始字节**；
 > 要原始字节就用 `cmd /c "git show ... > out"`。

@@ -273,6 +273,21 @@ foreach ($f in $ps1Files) {
 }
 Add-Result 'BOM' "已检查 $bomChecked 个含中文的 .ps1" $true
 
+# 纯 ASCII 启动器 tools/run.ps1：必须保持纯 ASCII，否则它自己也会中 BOM 陷阱。
+# 这是"根治"而非"打补丁"的关键——只要它是纯 ASCII，就永远不可能因丢 BOM 而无法解析，
+# 于是它总能在运行其它脚本前先把 BOM 修好（打破鸡生蛋死循环）。
+$runPs1 = Join-Path $FrameworkRoot 'tools\run.ps1'
+if (Test-Path $runPs1) {
+    $rb = [System.IO.File]::ReadAllBytes($runPs1)
+    $runNonAscii = $false
+    foreach ($x in $rb) { if ($x -gt 0x7F) { $runNonAscii = $true; break } }
+    Add-Result 'BOM' 'tools/run.ps1 必须纯 ASCII' (-not $runNonAscii) $(if ($runNonAscii) {
+        '启动器含非 ASCII 字符：它将不再免疫 BOM 丢失，必须改回纯 ASCII（中文放到外部数据文件或其它脚本）'
+    } else { '纯 ASCII，免疫 BOM 丢失' })
+} else {
+    Add-Result 'BOM' 'tools/run.ps1 存在' $false '缺失：BOM 自愈启动器不存在，改 .ps1 后仍可能陷入自检无法运行的死循环'
+}
+
 # ---------- 6. 吞码写法检查 ----------
 Write-Host "`n==> [6/7] 门禁脚本吞码写法" -ForegroundColor Cyan
 # docs/04 §2 硬性约束 4：禁止 cmd || true、cmd; exit 0 这类写法。

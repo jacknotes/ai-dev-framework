@@ -59,7 +59,8 @@ ai-dev-framework/
 │   └── docs-00-项目约定.md.template    #   给人看的项目协作约定
 ├── tools/                             # ★ 框架工具（一键建项目 / 自检）
 │   ├── new-project.ps1                #   从模板生成独立新项目
-│   └── verify-framework.ps1           #   框架自检（语法/契约/编码/换行符/吞码）
+│   ├── verify-framework.ps1           #   框架自检（语法/契约/编码/换行符/吞码）
+│   └── run.ps1                        #   BOM 自愈启动器（纯 ASCII，永不失效）
 ├── deploy/                            # 交付物8：隔离环境
 │   ├── docker/                        #   ★ Docker 方案（推荐，完整五重隔离）
 │   │   ├── README.md                  #     前置条件、用法、隔离强度对比
@@ -129,21 +130,34 @@ powershell -ExecutionPolicy Bypass -File tools\new-project.ps1 -Name 我的项�
 ## 4. 框架自检
 
 ```powershell
-# 全量自检（144 项：语法 + 契约完整性 + 编码 + BOM + 换行符 + 吞码）
-powershell -ExecutionPolicy Bypass -File tools\verify-framework.ps1
+# 全量自检（165 项：语法 + 契约完整性 + 编码 + BOM + 换行符 + 吞码）
+# 用启动器跑：它会先自动修所有 .ps1 的 BOM，再执行自检
+powershell -ExecutionPolicy Bypass -File tools\run.ps1 verify
 
-# 自动修复可安全修复的问题（目前：给含中文的 .ps1 补 UTF-8 BOM）
-powershell -ExecutionPolicy Bypass -File tools\verify-framework.ps1 -Fix
+# 只修 BOM，不跑任何检查
+powershell -ExecutionPolicy Bypass -File tools\run.ps1 check
 ```
 
 改完任何模板/脚本后**必须**跑一遍。这是框架仓库唯一的质量底线。
+
+> **为什么用 `run.ps1` 而不是直接跑 `verify-framework.ps1`**：
+> 编辑工具会悄悄吃掉 `.ps1` 的 UTF-8 BOM，导致 PowerShell 5.1 按 GBK 解码中文、
+> 报出与编码无关的语法错误。如果被吃 BOM 的恰好是自检脚本本身，自检就跑不起来（死循环）。
+> `run.ps1` 是**纯 ASCII** 的，不可能因丢 BOM 而失效，因此总能在运行前把 BOM 修好。
+> 详见 [`AGENTS.md`](AGENTS.md) 坑 4。
+
+**启用提交钩子**（新克隆的仓库执行一次，防止坏文件入库）：
+
+```powershell
+git config core.hooksPath .githooks
+```
 
 ---
 
 ## 5. 当前状态（v1.5.0）
 
 核心能力均已落地：门禁真实退出码判定 + 失败退回重试、五入口必需契约 + 可选性能入口、CI 技术栈自动分流、
-5 套技术栈模板、`tools/new-project.ps1` 一键建项目、`tools/verify-framework.ps1` 自检（144 项，支持 `-Fix`）、
+5 套技术栈模板、`tools/new-project.ps1` 一键建项目、`tools/verify-framework.ps1` 自检（165 项）+ `tools/run.ps1` BOM 自愈启动器、
 `deploy/docker` + `deploy/local` 两套隔离环境、框架与模板双 `AGENTS.md`（含对话式开工引导协议）。
 
 **v1.5.0 新增**：

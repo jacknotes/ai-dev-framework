@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# ------------------------------------------------------------
+# pre-commit：拦截"含非 ASCII 却丢了 UTF-8 BOM"的 .ps1
+#
+# 这是【第二道防线】。第一道是 tools/run.ps1（纯 ASCII 启动器），
+# 它能在运行前自动修复 BOM，所以本地开发不会被这个问题卡住。
+#
+# 本钩子防的是另一种情况：修好之后又被提交了一个坏文件
+# （比如用别的编辑器保存、或从别处拷贝进来）。
+#
+# 为什么钩子只拦不修：
+#   提交时自动改写文件会让"我提交的内容"和"实际入库的内容"不一致，
+#   这是 git 里很难排查的问题。拦住并让人自己修，更可预测。
+#
+# 启用：git config core.hooksPath .githooks
+# ------------------------------------------------------------
+set -uo pipefail
+
+# 找出本次要提交的 .ps1（含新增/修改/重命名）
+mapfile -t ps1_files < <(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.ps1$' || true)
+
+if [ "${#ps1_files[@]}" -eq 0 ]; then
+  exit 0
+fi
+
+bad=0
+for f in "${ps1_files[@]}"; do
+  [ -f "$f" ] || continue
+
+  # 读前 3 字节判断 BOM
+  b1=$(od -An -tu1 -N1 "$f" | tr -d ' ')
+  b2=$(od -An -tu1 -j1 -N1 "$f" | tr -d ' ')
+  b3=$(od -An -tu1 -j2 -N1 "$f" | tr -d ' ')
+  has_bom=0
+  if [ "$b1" = "239" ] && [ "$b2" = "187" ] && [ "$b3" = "191" ]; then
+    has_bom=1
+  fi
+
+  # 判断是否含非 ASCII 字节
+  has_nonascii=0
+  if LC_ALL=C grep -qP '[\x80-\xFF]' "$f" 2>/dev/null; then
+    has_nonascii=1
+  elif LC_ALL=C grep -q '[^ -~	]' "$f" 2>/dev/null; then
+    has_nonascii=1
+  fi
+
+  if [ "$has_nonascii" -eq 1 ] && [ "$has_bom" -eq 0 ]; then
+    echo "  [BOM] $f"
+    echo "        含非 ASCII 字符但没有 UTF-8 BOM。"
+    echo "        PowerShell 5.1 会按 GBK 解码，可能报与编码无关的语法错误。"
+    bad=$((bad + 1))
+  fi
+done
+
+if [ "$bad" -gt 0 ]; then
+  echo ""
+  echo "提交被拒绝：$bad 个 .ps1 缺少 UTF-8 BOM。"
+  echo "修复：powershell -ExecutionPolicy Bypass -File tools\\run.ps1 check"
+  echo "（run.ps1 会自动补 BOM；它是纯 ASCII 的，自己不会丢 BOM）"
+  exit 1
+fi
+
+exit 0
