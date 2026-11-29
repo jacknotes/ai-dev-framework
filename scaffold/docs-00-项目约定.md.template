@@ -90,7 +90,7 @@
 ├── tests/                    # 集成/UI/性能/安全（独立测试 AI 的领地）
 ├── deploy/                   # 隔离环境
 │   └── local/                # 无 Docker 时的本机闭环
-├── scripts/                  # ★ 五入口门禁契约
+├── scripts/                  # ★ 五入口门禁契约（+ 可选 perf.sh）
 └── .github/workflows/        # CI
 ```
 

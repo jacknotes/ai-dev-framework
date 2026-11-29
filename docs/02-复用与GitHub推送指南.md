@@ -17,7 +17,7 @@
 | 可复用资产 | 位置 | 复用时是否需改动 |
 |---|---|---|
 | 规范文档（宪法） | `docs/01-开发规范文档.md` | 不改，全局通用 |
-| 9 个角色提示词 | `prompts/` | 不改（或按团队微调） |
+| 11 个角色提示词（9 规范 + 2 隐形） | `prompts/` | 不改（或按团队微调）；对照表见 `docs/04` §4.1 |
 | 编排脚本骨架 | `pipeline/pipeline.workflow.js` | 只改 `meta.name` 和 `args.requirement` |
 | 隔离环境模板 | `deploy/docker-compose.yml` | 按项目增删服务 |
 | CI 门禁流水线 | `.github/workflows/ai-dev-pipeline.yml` | 按语言替换构建命令 |

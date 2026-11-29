@@ -18,7 +18,7 @@
 | `docs/02` | 复用方式 + GitHub 推送 | — |
 | `docs/03` | 落地方案、为什么这样设计 | — |
 | `docs/04` | 五入口命令契约（最工程化） | — |
-| `prompts/` | 9 个角色提示词 | 所有项目共享 |
+| `prompts/` | 11 个角色提示词（9 规范角色 + 2 隐形角色，对照表见 `docs/04` §4.1） | 所有项目共享 |
 | `pipeline/` | DSH workflow 编排脚本 | 所有项目共享 |
 | `deploy/` | 隔离环境（Docker + 本机两套） | 所有项目共享 |
 | `templates/` | 5 套技术栈项目起点 | 只影响新建项目 |
@@ -39,7 +39,7 @@
 ## 3. 改了东西必须跑的验证
 
 ```powershell
-# 全量自检（语法 + 契约完整性 + 编码 + 换行符）
+# 全量自检（语法 + 契约完整性 + 编码 + BOM + 换行符 + 吞码）
 powershell -ExecutionPolicy Bypass -File tools\verify-framework.ps1
 ```
 
@@ -47,12 +47,12 @@ powershell -ExecutionPolicy Bypass -File tools\verify-framework.ps1
 
 ---
 
-## 4. 三个最容易踩的坑（血泪教训）
+## 4. 四个最容易踩的坑（血泪教训）
 
 ### 坑 1：换行符。`.sh` 必须是 LF
 
 Windows 上 `core.autocrlf=true` 会把 `.sh` 检出成 CRLF，bash 报 `$'\r': command not found`，
-**25 个门禁脚本在新克隆的机器上会全部失效**，而报错完全不指向换行符。
+**全部门禁脚本（5 模板 × 5 必需入口 = 25 个，另有 2 个可选 `perf.sh`）在新克隆的机器上会全部失效**，而报错完全不指向换行符。
 → 仓库根必须有 `.gitattributes` 锁定 `*.sh text eol=lf`。**不要删它。**
 
 ### 坑 2：覆盖率门槛把无业务逻辑文件算进去了
@@ -65,6 +65,42 @@ Windows 上 `core.autocrlf=true` 会把 `.sh` 检出成 CRLF，bash 报 `$'\r': 
 
 `pydantic==2.9.2` 在 Python 3.14 无预编译 wheel，被迫源码编译 `pydantic-core` 而失败。
 → 用兼容区间 `>=x,<y`；需要可复现时另生成 `requirements.lock.txt`。
+
+### 坑 4：`.ps1` 的 UTF-8 BOM 会被编辑工具悄悄吃掉
+
+**真实事故（2026-11-29）**：用编辑工具改 `tools/verify-framework.ps1` 里的一行，
+工具把文件重写成 **UTF-8 无 BOM**。结果 PowerShell 5.1 按系统 ANSI/GBK 解码中文，
+报出 `The string is missing the terminator` —— **报错完全不指向编码**，
+而且这个文件恰好是"跑自检的那个脚本"，自检本身直接崩了。
+
+**最阴的地方**：丢 BOM 的文件**仍然是合法 UTF-8**，所以 UTF-8 合法性检查抓不到它。
+
+→ 规则：**含非 ASCII 字符的 `.ps1` 必须有 UTF-8 BOM**。纯 ASCII 脚本不强制（两种编码解码结果一致）。
+→ 自检已内置该检查（第 5 项，12 项 BOM 检查），并有负向测试证明它会红。
+→ **改完任何 `.ps1` 后，先确认 BOM 还在，再相信自检结果**：
+
+```powershell
+$b = [System.IO.File]::ReadAllBytes('tools\verify-framework.ps1')
+"BOM=$($b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF)"
+```
+
+**丢了怎么办**——两种方式，任选：
+
+```powershell
+# 方式一（推荐）：自检自动修复
+powershell -ExecutionPolicy Bypass -File tools\verify-framework.ps1 -Fix
+
+# 方式二：手动写回
+[System.IO.File]::WriteAllText($p, $text, [System.Text.UTF8Encoding]::new($true))
+```
+
+> **`-Fix` 的边界（重要）**：它只能修**其它** `.ps1`。
+> 如果丢 BOM 的恰好是 `verify-framework.ps1` 本身，PowerShell 已经无法正确解析它，
+> `-Fix` 跑不起来（先有鸡还是先有蛋）——此时只能用手动方式或 `git checkout` 恢复。
+> 这个坑我踩过两次，**改完自检脚本后第一件事就是确认它自己的 BOM**。
+
+> 注意 `git show HEAD:file > out` 在 PowerShell 5.1 里会写成 UTF-16，**不能用它来比对原始字节**；
+> 要原始字节就用 `cmd /c "git show ... > out"`。
 
 ---
 

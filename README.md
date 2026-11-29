@@ -1,7 +1,7 @@
 # AI 多智能体协同开发框架 — 使用说明
 
 > **框架名称**：AI-Dev-Framework（AI 多智能体协同开发闭环框架）
-> **版本**：v1.3
+> **版本**：v1.4.1
 > **目标**：让 AI 工具自动完成「编程 → 测试 → 部署 → 交付」，极少人工干预，并形成规范文档。
 > **当模板用（一条命令）**：`powershell -ExecutionPolicy Bypass -File tools\new-project.ps1 -Name 项目名 -Stack react-python -Path D:\ai\项目名`
 > **第一次用**：直接看 [`docs/00-快速开始.md`](docs/00-快速开始.md)（5 分钟上手）。
@@ -39,8 +39,8 @@ ai-dev-framework/
 │   ├── 01-开发规范文档.md              # 交付物1：框架"宪法"（角色/流水线/门禁/隔离）
 │   ├── 02-复用与GitHub推送指南.md      # 交付物2：框架复用方式 + 推送 GitHub 步骤
 │   ├── 03-AI全闭环落地方案.md          # 交付物3：角色分工决策 + 闭环 + 隔离环境落地方案
-│   └── 04-门禁与命令契约.md            # 交付物4：五入口契约（lint/build/test/health/e2e）
-├── prompts/                           # 交付物5：9个角色提示词模板
+│   └── 04-门禁与命令契约.md            # 交付物4：五入口契约 + 可选 perf 入口 + 角色对照表
+├── prompts/                           # 交付物5：11个角色提示词（9规范角色+2隐形角色）
 │   ├── 00-orchestrator.md             #   编排器
 │   ├── 01-pm.md                       #   需求/PM
 │   ├── 02-architect.md                #   架构师
@@ -91,8 +91,9 @@ ai-dev-framework/
         └── ai-dev-pipeline.yml        # 交付物10：CI/CD 自动门禁（按技术栈分流）
 ```
 
-> 每个模板都自带 `scripts/{lint,build,test,health,e2e}.sh` 五入口契约，
+> 每个模板都自带 `scripts/{lint,build,test,health,e2e}.sh` **五入口必需契约**，
 > 新增技术栈只需实现这 5 个脚本，编排器与 CI 零改动（见 [`docs/04`](docs/04-门禁与命令契约.md)）。
+> 另有**可选入口** `scripts/perf.sh`（性能门禁）：提供则真实判定，不提供则诚实跳过、不计为通过。
 
 ---
 
@@ -128,19 +129,34 @@ powershell -ExecutionPolicy Bypass -File tools\new-project.ps1 -Name 我的项�
 ## 4. 框架自检
 
 ```powershell
-# 全量自检（25 个门禁脚本的语法 + 契约完整性 + 编码 + 换行符 + 吞码扫描）
+# 全量自检（144 项：语法 + 契约完整性 + 编码 + BOM + 换行符 + 吞码）
 powershell -ExecutionPolicy Bypass -File tools\verify-framework.ps1
+
+# 自动修复可安全修复的问题（目前：给含中文的 .ps1 补 UTF-8 BOM）
+powershell -ExecutionPolicy Bypass -File tools\verify-framework.ps1 -Fix
 ```
 
 改完任何模板/脚本后**必须**跑一遍。这是框架仓库唯一的质量底线。
 
 ---
 
-## 5. 当前状态（v1.3）
+## 5. 当前状态（v1.4.1）
 
-核心能力均已落地：门禁真实退出码判定 + 失败退回重试、五入口契约 25 个脚本、CI 技术栈自动分流、
-5 套技术栈模板、`tools/new-project.ps1` 一键建项目、`tools/verify-framework.ps1` 自检、
+核心能力均已落地：门禁真实退出码判定 + 失败退回重试、五入口必需契约 + 可选性能入口、CI 技术栈自动分流、
+5 套技术栈模板、`tools/new-project.ps1` 一键建项目、`tools/verify-framework.ps1` 自检（144 项，支持 `-Fix`）、
 `deploy/docker` + `deploy/local` 两套隔离环境、框架与模板双 `AGENTS.md`（含对话式开工引导协议）。
+
+**v1.4.1 新增**：
+- **性能门禁**（可选入口 `scripts/perf.sh`）——提供则真实判定，不提供则诚实跳过；不破坏五入口可插拔性；
+- **提交状态校验**——评审前验证开发会话是否真的做了增量提交，否则标记评审依据不可信（防静默评错对象）；
+- **git 交付**（`args.gitDeliver`，默认关闭）——本地打 tag，推送需二次显式开启，默认绝不推送；
+- **自检 `-Fix`**——自动补 `.ps1` 的 UTF-8 BOM，写回后重新读盘验证。
+
+**v1.4.0 新增**：
+- **角色对照表**（`docs/04` §4.1）——宪法 9 个规范角色 ↔ 运行时 12 个执行角色的映射，
+  含此前只存在于代码里的 4 个隐形角色（`developer`/`reviewerLight`/`fixer`/`gate-executor`）；
+- **5 项 token 节省**——架构摘要截断、角色输出预算、执行器只回报不分析、评审改看 `git diff`、校验走低档模型；
+- **2 个 P0 门禁缺陷修复**——e2e 三态判定（原 `gE2EPassed` 恒真）、交付物存在性校验。
 
 **v1.3 新增**：
 - **团队预设三档**（quickfix/feature/full）——按任务规模裁剪智能体，小修复不必全员上阵；
@@ -148,5 +164,10 @@ powershell -ExecutionPolicy Bypass -File tools\verify-framework.ps1
 - **服务本机可访问**——全部端口发布到 `127.0.0.1`（前端 13000 / 后端 18080 / DB 15432），
   移除 `internal: true`（实测它会让 ports 发布失效）；隔离防"生产与局域网"，不防"本机用户"。
 
-**已知待办**：① 真实 e2e 用例（当前无 `tests/e2e/` 时明确跳过，非"通过"）；② 首次验证 Java/.NET/JSP 模板的
-`build/test`（本机无对应工具链）；③ 项目首次 `npm install` 后提交 `package-lock.json`；④ 每个项目跑完后回填复用资产。
+**已知待办（诚实列出）**：
+① 真实 e2e 用例——当前无 `tests/e2e/` 时明确跳过（非"通过"），仅 react-python 有 2 个真实用例；
+② 首次验证 Java/.NET/JSP 模板的 `build/test`（本机无对应工具链）；
+③ 项目首次 `npm install` 后提交 `package-lock.json`；
+④ 每个项目跑完后回填复用资产；
+⑤ 部署回滚未实现（仅 `nextAction` 文案）；⑥ 契约测试（Schemathesis/Pact）零实现；
+⑦ 性能门禁 3/5 模板未提供 `perf.sh`（诚实跳过）。
