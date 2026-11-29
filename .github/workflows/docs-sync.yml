@@ -1,0 +1,54 @@
+# ============================================================================
+# 文档同步门禁（CI 兜底）
+#
+# 为什么需要这个 workflow：本地 pre-push 钩子可能没启用（新克隆的仓库要手动
+# 执行 `git config core.hooksPath .githooks`），也可能被人用 `--no-verify` 绕过。
+# 版本漂移一旦进了远端，所有人都看到错的版本号——所以远端必须有一道兜底。
+#
+# 判定的事实源是【git tag】，不是文档里写的字：
+#   README 版本行 / §5 标题 ← 最新可达 tag
+#   CHANGELOG 必须有 [Unreleased] 与最新 tag 的条目
+#   README 必须提到仓库里实际存在的资产（防止"加了工具没更新目录地图"）
+#
+# 为什么不用"检测到漂移就自动 commit 推回去"：
+#   1. 自动提交会绕过人类评审，且与分支保护策略冲突；
+#   2. 语义内容（比如新增目录该怎么描述）机器写不出来，硬写只会产生
+#      "看起来对但说不通"的文档——那比缺失更糟。
+#   所以 CI 只做判定：红了就要求提交者在 PR 里补齐。修复命令写在报错里。
+# ============================================================================
+
+name: Docs Sync
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docs-sync:
+    name: 文档与最新 tag 一致
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 必须取全量 tag：默认的浅克隆没有 tag，
+          # 版本判定会退化成"无 tag → 跳过"，等于门禁静默失效。
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: 检查文档同步（tools/sync-docs.ps1）
+        shell: pwsh
+        run: |
+          # 退出码即结论：0 一致，1 有漂移，2 环境错误。不吞码。
+          ./tools/sync-docs.ps1
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host ""
+            Write-Host "::error::文档与最新 git tag 不一致。本地修复：pwsh ./tools/sync-docs.ps1 -Fix"
+            exit 1
+          }

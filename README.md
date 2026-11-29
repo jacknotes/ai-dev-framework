@@ -1,7 +1,9 @@
 # AI 多智能体协同开发框架 — 使用说明
 
 > **框架名称**：AI-Dev-Framework（AI 多智能体协同开发闭环框架）
-> **版本**：v1.5.0
+<!-- AUTO-SYNC:BEGIN version -->
+> **版本**：v1.5.1 ← 自动同步自最新 git tag（`tools/sync-docs.ps1` 生成，勿手改）
+<!-- AUTO-SYNC:END version -->
 > **目标**：让 AI 工具自动完成「编程 → 测试 → 部署 → 交付」，极少人工干预，并形成规范文档。
 > **当模板用（一条命令）**：`powershell -ExecutionPolicy Bypass -File tools\new-project.ps1 -Name 项目名 -Stack react-python -Path D:\ai\项目名`
 > **第一次用**：直接看 [`docs/00-快速开始.md`](docs/00-快速开始.md)（5 分钟上手）。
@@ -49,19 +51,27 @@ ai-dev-framework/
 │   ├── 05-qa.md                       #   测试 QA
 │   ├── 06-security.md                 #   安全（红队）
 │   ├── 07-devops.md                   #   运维 DevOps
-│   └── 08-human-approver.md           #   人类审批话术模板
+│   ├── 08-human-approver.md           #   人类审批话术模板
+│   ├── 09-fixer.md                    #   修复智能体（隐形角色，docs/04 §4.1）
+│   └── 10-gate-executor.md            #   门禁执行器（隐形角色，门禁不可伪造）
 ├── pipeline/
 │   └── pipeline.workflow.js           # 交付物6：DSH workflow 编排脚本（门禁真实执行+失败重试）
 ├── scaffold/                          # 交付物7：复制进每个新项目的通用文件模板
 │   ├── AGENTS.md.template             #   项目级 AI 须知
 │   ├── gitattributes.template         #   项目级换行符锁定
 │   ├── CHANGELOG.md.template          #   变更日志骨架
+│   ├── stack-profile.md.template      #   技术栈画像（编排器据此定位代码目录，docs/04 §4.3）
 │   └── docs-00-项目约定.md.template    #   给人看的项目协作约定
-├── tools/                             # ★ 框架工具（一键建项目 / 自检）
+├── tools/                             # ★ 框架工具（一键建项目 / 自检 / 文档同步）
 │   ├── new-project.ps1                #   从模板生成独立新项目
 │   ├── verify-framework.ps1           #   框架自检（语法/契约/编码/换行符/吞码）
+│   ├── sync-docs.ps1                  #   ★ 文档同步门禁（版本号对齐最新 tag，见 §6）
+│   ├── usage-sampler.mjs              #   编排器 token 用量采样辅助
 │   └── run.ps1                        #   BOM 自愈启动器（纯 ASCII，永不失效）
+├── .githooks/                         # git 钩子（新项目自动启用；克隆仓库需 install-hooks.ps1）
+│   └── pre-commit                     #   拦截含中文却丢 BOM 的 .ps1
 ├── deploy/                            # 交付物8：隔离环境
+│   ├── install.ps1                    #   一键安装（探测工具链 → 选后端 → 装资源 → 五道门禁）
 │   ├── docker/                        #   ★ Docker 方案（推荐，完整五重隔离）
 │   │   ├── README.md                  #     前置条件、用法、隔离强度对比
 │   │   ├── setup.ps1                  #     重启后一次性配置（镜像加速器+WSL2校验）
@@ -146,19 +156,79 @@ powershell -ExecutionPolicy Bypass -File tools\run.ps1 check
 > `run.ps1` 是**纯 ASCII** 的，不可能因丢 BOM 而失效，因此总能在运行前把 BOM 修好。
 > 详见 [`AGENTS.md`](AGENTS.md) 坑 4。
 
-**启用提交钩子**（新克隆的仓库执行一次，防止坏文件入库）：
+**启用钩子**（两道本地防线：BOM 拦截 + 推送前文档同步）：
 
 ```powershell
-git config core.hooksPath .githooks
+powershell -ExecutionPolicy Bypass -File tools\install-hooks.ps1
 ```
+
+| 场景 | 是否需要手动执行 |
+|---|---|
+| `new-project.ps1` 生成的新项目 | ❌ **已自动启用** |
+| 新克隆本框架仓库 | ✅ 需执行一次 |
+| 已存在的旧项目 | ✅ 需执行一次（且需先补 `.githooks/`） |
+
+> **为什么 git 不能自动完成**：`core.hooksPath` 存在 `.git/config`，是**本地配置**，
+> 不在版本控制里，克隆时不会被带过去。git 出于安全考虑也不会自动执行仓库内的钩子——
+> 否则克隆一个仓库就等于运行陌生人的代码。
+>
+> 所以不靠"记得"：新项目由 `new-project.ps1` 自动装；存量仓库由**自检第 1 项**检查
+> `core.hooksPath`，没启用就报红（红了你就会看到）。
 
 ---
 
-## 5. 当前状态（v1.5.0）
+## 5. 文档同步（版本号只有一个来源）
+
+**问题**：README 曾长期写着「v1.4.1」，而 `git tag` 最新已是 v1.4.2 / v1.5.0 / v1.5.1。
+没有任何检查会因此变红，所以漂移能无声地活很久。
+
+**根因**不是"忘了改"，而是**版本号有两个事实源**：人手写一个、git 记一个。
+所以解法不是"下次记得改"，而是**消灭第二个事实源**——文档里的版本号一律从 tag 推导：
+
+```
+git tag（唯一事实源）
+   ↓ tools/sync-docs.ps1
+README 版本行 / README §5 标题 / CHANGELOG 条目
+```
+
+```powershell
+# 只检查（有漂移 → exit 1，逐条列出）
+powershell -ExecutionPolicy Bypass -File tools\sync-docs.ps1
+
+# 自动修复可机械推导的部分（版本号 / §5 标题 / CHANGELOG 草稿）
+powershell -ExecutionPolicy Bypass -File tools\sync-docs.ps1 -Fix
+```
+
+**三道防线，都不依赖"记得"**：
+
+| 防线 | 位置 | 行为 |
+|---|---|---|
+| 本地 | `.githooks/pre-push` | 推送前自动修 + 暂存；需人写语义的则**拒绝推送** |
+| 远端 | `.github/workflows/docs-sync.yml` | 钩子未启用 / 被 `--no-verify` 绕过时兜底 |
+| 手动 | `tools/sync-docs.ps1` | 随时可跑 |
+
+**脚本能修什么、故意不修什么**：版本号、§5 标题、CHANGELOG 段落可从 git 安全推导，自动修。
+但「README 是否提到所有实际存在的资产」**只报告不代写**——自动往目录地图插行只会产生
+读不懂的文案，而"看起来对但说不通"的文档比缺失更糟。语义补充由 agent 按清单完成。
+
+> 详细机制（含发版顺序、`AUTO-SYNC` 区块约定）见 [`AGENTS.md`](AGENTS.md) §8。
+
+---
+
+<!-- AUTO-SYNC:BEGIN status -->
+## 5. 当前状态（v1.5.1）
+<!-- AUTO-SYNC:END status -->
 
 核心能力均已落地：门禁真实退出码判定 + 失败退回重试、五入口必需契约 + 可选性能入口、CI 技术栈自动分流、
-5 套技术栈模板、`tools/new-project.ps1` 一键建项目、`tools/verify-framework.ps1` 自检（165 项）+ `tools/run.ps1` BOM 自愈启动器、
-`deploy/docker` + `deploy/local` 两套隔离环境、框架与模板双 `AGENTS.md`（含对话式开工引导协议）。
+5 套技术栈模板、`tools/new-project.ps1` 一键建项目、`tools/verify-framework.ps1` 自检（174 项）+ `tools/run.ps1` BOM 自愈启动器、
+`deploy/docker` + `deploy/local` 两套隔离环境、框架与模板双 `AGENTS.md`（含对话式开工引导协议）、
+`tools/sync-docs.ps1` 文档同步门禁（版本号唯一事实源为 git tag，见 §5）。
+
+**v1.5.1 新增**：
+- **文档同步门禁**（`tools/sync-docs.ps1`）——根治"README 写 v1.4.1、tag 已 v1.4.2"这类漂移：
+  版本号改为从 git tag 推导，README 用 `AUTO-SYNC` 区块包住，禁止手改。
+  三道防线：`pre-push` 钩子（可修则自动修，需人写则拒绝推送）+ CI 兜底 + 自检第 8 项。
+  **故意不自动写的部分**：README 是否提到所有实际资产——只报告不代写，编造文档比缺失更糟。
 
 **v1.5.0 新增**：
 - **部署回滚**（可选入口 `scripts/rollback.sh`）——此前"自动回滚"只是 `nextAction` 文案，

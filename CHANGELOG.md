@@ -4,6 +4,32 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Added
+- （待补写：把本次未发布的变更写在这里）
+
+## [1.5.1] - 2026-11-29
+
+> 本节由 `tools/sync-docs.ps1` 从 tag `v1.5.1` 的注释自动生成，**未经人工润色**。
+> 有实质变更请润色文字，但不要改版本号与日期——门禁据此判定。
+
+此前 BOM 问题复发 4 次，每次靠人工恢复。-Fix 修不了自己：
+若丢 BOM 的是 verify-framework.ps1，PowerShell 已无法解析，-Fix 跑不起来。
+
+根治：tools/run.ps1 纯 ASCII 启动器
+- 纯 ASCII 无论有无 BOM 解码结果一致 → 不可能被此问题破坏
+- 因此永远能启动，永远能在运行前修好 BOM，死循环被打破
+- 启动前自动修复，写回后重新读盘验证；非合法 UTF-8 拒绝改写
+
+第二道防线：.githooks/pre-commit（只拦不修）
+- 提交时立即拦下了一个遗留的坏文件 tools/sync-docs.ps1，证明有效
+
+自检加固：新增'tools/run.ps1 必须纯 ASCII'检查，166 项全绿
+
+决定性验证：同时破坏 2 个 .ps1 的 BOM，启动器 repaired=2，
+自检全绿，全程零人工干预。
+
 ## [1.4.1] - 2026-11-29
 
 ### Added 新增

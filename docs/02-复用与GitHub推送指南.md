@@ -55,6 +55,27 @@ git push -u origin main
 
 > 用 SSH 方式则：`git@github.com:<用户名>/ai-dev-framework.git`
 
+### 2.4 启用仓库钩子（推送前自动同步文档）
+
+**必须做一次**，否则本地的两道防线不生效（远端 CI 仍会兜底）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\install-hooks.ps1
+```
+
+启用后每次 `git push` 前会自动检查文档与最新 tag 是否一致：
+
+| 情况 | 行为 |
+|---|---|
+| 文档一致 | 直接放行 |
+| 版本号/CHANGELOG 可机械修复 | **自动修复 + 暂存**，提示你补一次提交，推送继续 |
+| 需要人写语义（如新增工具没进 README 目录地图） | **拒绝推送**，列出确切待补项 |
+
+> 为什么不在 `pre-commit` 做这件事：提交阶段 tag 可能还没打（正常发版顺序是先提交、再打 tag），
+> 此时强制同步会逼人写假版本号。推送是"对外发布"的动作，才是正确的判定时机。
+>
+> 临时绕过用 `git push --no-verify`，但**绕不过远端** `.github/workflows/docs-sync.yml`。
+
 ---
 
 ## 3. 每个新项目如何使用（两种模式）

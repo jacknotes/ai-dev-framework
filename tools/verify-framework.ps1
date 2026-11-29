@@ -86,7 +86,7 @@ function ToPosix([string]$p) {
 Write-Host "==> 框架根: $FrameworkRoot" -ForegroundColor Cyan
 
 # ---------- 1. 框架关键资产 ----------
-Write-Host "`n==> [1/7] 框架关键资产" -ForegroundColor Cyan
+Write-Host "`n==> [1/8] 框架关键资产" -ForegroundColor Cyan
 $assets = @(
     'README.md',
     'AGENTS.md',
@@ -105,8 +105,15 @@ $assets = @(
     'deploy\local\verify.ps1',
     'deploy\local\down.ps1',
     '.github\workflows\ai-dev-pipeline.yml',
+    '.github\workflows\docs-sync.yml',
+    '.githooks\pre-commit',
+    '.githooks\pre-push',
     'tools\new-project.ps1',
-    'tools\verify-framework.ps1'
+    'tools\verify-framework.ps1',
+    'tools\sync-docs.ps1',
+    'tools\install-hooks.ps1',
+    'tools\run.ps1',
+    'CHANGELOG.md'
 )
 foreach ($a in $assets) {
     $full = Join-Path $FrameworkRoot $a
@@ -144,7 +151,7 @@ if ($Stack) {
 }
 
 # ---------- 3. 五入口完整性 ----------
-Write-Host "`n==> [2/7] 五入口门禁完整性" -ForegroundColor Cyan
+Write-Host "`n==> [2/8] 五入口门禁完整性" -ForegroundColor Cyan
 foreach ($s in $stacks) {
     $scriptsDir = Join-Path $s.FullName 'scripts'
     if (-not (Test-Path $scriptsDir)) {
@@ -169,7 +176,7 @@ foreach ($s in $stacks) {
 }
 
 # ---------- 4. 换行符 ----------
-Write-Host "`n==> [3/7] 换行符（.sh 必须 LF）" -ForegroundColor Cyan
+Write-Host "`n==> [3/8] 换行符（.sh 必须 LF）" -ForegroundColor Cyan
 $allSh = @()
 foreach ($s in $stacks) {
     $allSh += @(Get-ChildItem (Join-Path $s.FullName 'scripts') -Filter *.sh -ErrorAction SilentlyContinue)
@@ -193,7 +200,7 @@ if (Test-Path $gaPath) {
 }
 
 # ---------- 5. UTF-8 合法性 ----------
-Write-Host "`n==> [4/7] UTF-8 编码合法性" -ForegroundColor Cyan
+Write-Host "`n==> [4/8] UTF-8 编码合法性" -ForegroundColor Cyan
 $textExts = @('.sh', '.md', '.ps1', '.js', '.yml', '.yaml', '.json', '.py', '.go', '.java', '.cs', '.ts', '.tsx', '.vue', '.xml', '.jsp')
 $scanDirs = @('templates', 'docs', 'prompts', 'pipeline', 'deploy', 'scaffold', 'tools', '.github')
 $checked = 0
@@ -216,8 +223,31 @@ foreach ($d in $scanDirs) {
 }
 Add-Result '编码' "已扫描 $checked 个文本文件" $true
 
+# ---------- 4.4 仓库钩子是否已启用 ----------
+Write-Host "`n==> 仓库钩子启用状态" -ForegroundColor Cyan
+# 为什么检查这一项：git 的 core.hooksPath 是【本地配置】，不随仓库分发。
+# 新克隆的仓库必须显式启用一次，否则 .githooks/ 里的防线完全不生效——
+# 而"文件存在但没启用"是最容易被忽略的状态：看着有保护，实际没有。
+# 这类检查必须做，否则等于把安全网建立在人的记忆上。
+$hookDir = Join-Path $FrameworkRoot '.githooks'
+if (Test-Path $hookDir) {
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $hooksPath = (& git -C $FrameworkRoot config --get core.hooksPath 2>$null) -join ''
+    $ErrorActionPreference = $prevEAP
+
+    $hooksEnabled = ($hooksPath -eq '.githooks')
+    Add-Result '资产' 'core.hooksPath 已指向 .githooks' $hooksEnabled $(if ($hooksEnabled) {
+        '钩子已启用（pre-commit BOM 拦截 + pre-push 文档同步）'
+    } elseif ([string]::IsNullOrWhiteSpace($hooksPath)) {
+        '未启用：新克隆的仓库需执行一次 tools\install-hooks.ps1（否则 BOM 拦截与文档同步防线不生效）'
+    } else {
+        "指向了别处（$hooksPath），仓库自带钩子不生效；执行 tools\install-hooks.ps1 修正"
+    })
+}
+
 # ---------- 4.5 PowerShell 脚本的 BOM 检查 ----------
-Write-Host "`n==> [5/7] PowerShell 脚本 BOM（含中文必须有 BOM）" -ForegroundColor Cyan
+Write-Host "`n==> [5/8] PowerShell 脚本 BOM（含中文必须有 BOM）" -ForegroundColor Cyan
 # 为什么这条必须存在（真实事故）：
 #   Windows PowerShell 5.1 读取 .ps1 时，若文件【无 BOM】，会按系统 ANSI 代码页（中文机器上是 GBK）解码。
 #   于是文件里的 UTF-8 中文变成乱码，字符串终止符可能被"吃掉"，报出
@@ -289,7 +319,7 @@ if (Test-Path $runPs1) {
 }
 
 # ---------- 6. 吞码写法检查 ----------
-Write-Host "`n==> [6/7] 门禁脚本吞码写法" -ForegroundColor Cyan
+Write-Host "`n==> [6/8] 门禁脚本吞码写法" -ForegroundColor Cyan
 # docs/04 §2 硬性约束 4：禁止 cmd || true、cmd; exit 0 这类写法。
 #
 # 两种合法用法必须放行，否则会把正确代码判成缺陷：
@@ -329,7 +359,7 @@ if ($swallowFound.Count -gt 0) {
 }
 
 # ---------- 7. shebang + bash -n 语法 ----------
-Write-Host "`n==> [7/7] shebang 与语法检查" -ForegroundColor Cyan
+Write-Host "`n==> [7/8] shebang 与语法检查" -ForegroundColor Cyan
 foreach ($f in $allSh) {
     $rel = $f.FullName.Substring($FrameworkRoot.Length + 1)
     $first = Get-Content $f.FullName -TotalCount 1
@@ -353,6 +383,30 @@ if ($SkipSyntax) {
             Add-Result '语法' $rel ($code -eq 0) $(if ($code -ne 0) { ($out | Out-String).Trim() } else { '' })
         }
     }
+}
+
+# ---------- 8. 文档同步（README / CHANGELOG ↔ 最新 tag）----------
+# 为什么自检要包含它：pre-push 钩子可能没启用（新克隆要手动 install-hooks），
+# 也可能被 --no-verify 绕过。自检是"改完东西必跑"的动作，把文档同步挂在这里，
+# 才能保证漂移在提交前就被发现，而不是等推送时才炸。
+#
+# 只做只读检查（不传 -Fix）：自检不该悄悄改写文件。
+# 有漂移时给出确切的修复命令。
+Write-Host "`n==> [8/8] 文档同步（README / CHANGELOG ↔ 最新 tag）" -ForegroundColor Cyan
+$syncScript = Join-Path $FrameworkRoot 'tools\sync-docs.ps1'
+if (-not (Test-Path $syncScript)) {
+    Add-Result '文档同步' 'tools/sync-docs.ps1' $false '缺失：无法校验文档与 tag 是否一致'
+} else {
+    # 用子进程跑，隔离它的输出与退出码（它自己会打印清单）
+    $syncOut = & powershell -NoProfile -ExecutionPolicy Bypass -File $syncScript 2>&1
+    $syncCode = $LASTEXITCODE
+    $syncLines = @($syncOut | ForEach-Object { [string]$_ } | Where-Object { $_ -match '^\s+x ' })
+    $detail = ''
+    if ($syncCode -ne 0) {
+        $detail = ($syncLines | ForEach-Object { $_.Trim() }) -join ' | '
+        if (-not $detail) { $detail = ($syncOut | Out-String).Trim() }
+    }
+    Add-Result '文档同步' 'README / CHANGELOG 与最新 tag 一致' ($syncCode -eq 0) $detail
 }
 
 # ---------- 汇总 ----------

@@ -113,11 +113,16 @@ powershell -ExecutionPolicy Bypass -File tools\run.ps1 new-project -Name demo -S
 | 2 | 自检第 5 项：含中文的 `.ps1` 必须有 BOM | 坏文件被检出并报错 |
 | 3 | `.githooks/pre-commit` | 坏文件被提交进仓库（默认启用，见下） |
 
-启用提交钩子（新克隆的仓库需执行一次）：
+启用提交钩子（**新克隆的仓库需执行一次**；`new-project.ps1` 生成的项目已自动启用）：
 
 ```powershell
-git config core.hooksPath .githooks
+powershell -ExecutionPolicy Bypass -File tools\install-hooks.ps1
 ```
+
+> **为什么 git 不能自动做这件事**：`core.hooksPath` 是 git 的**本地配置**（存在 `.git/config`），
+> 不在版本控制里，因此克隆时不会被带过去。git 出于安全考虑也不会执行仓库内的钩子——
+> 否则克隆一个仓库就等于运行陌生人的代码。所以这一步无法省略，只能靠：
+> ① `new-project.ps1` 自动装（新项目）；② 自检第 1 项检查 `core.hooksPath`，没装就报红（存量仓库）。
 
 > **钩子只拦不修**：提交时自动改写文件会让"我提交的内容"和"实际入库的内容"不一致，
 > 这在 git 里极难排查。拦住并让人自己修，更可预测。
@@ -192,3 +197,87 @@ DSH 会给每个子智能体注入"会话所在目录"的 AGENTS.md 指令链—
 Conventional Commits：`<type>(<scope>): <subject>`，type ∈ `feat|fix|docs|test|refactor|chore|perf|security`。
 
 分支：`main`（受保护）← `develop` ← `feature/*`。
+
+---
+
+## 8. 文档同步：版本号只有一个来源（git tag）
+
+### 8.1 为什么需要它（真实事故）
+
+README 头部长期写着「版本：v1.4.1」，而 `git tag` 最新已是 v1.4.2、v1.5.0、v1.5.1。
+**没有任何检查会因此变红**，所以漂移能无声地活很多天。
+
+根因不是"忘了改"，而是**版本号有两个事实源**：人手写一个、git 记一个。
+只要靠人同步，就一定会再次漂移——所以解决办法不是"下次记得改"，而是**消灭第二个事实源**。
+
+### 8.2 唯一事实源与同步机制
+
+```
+git tag（唯一事实源）
+   ↓ tools/sync-docs.ps1 推导
+README 版本行 / README §5 标题 / CHANGELOG 条目
+```
+
+README 里的版本号被 `AUTO-SYNC` 注释块包住，**这两处禁止手改**：
+
+```markdown
+<!-- AUTO-SYNC:BEGIN version -->
+> **版本**：v1.5.1 ← 自动同步自最新 git tag（`tools/sync-docs.ps1` 生成，勿手改）
+<!-- AUTO-SYNC:END version -->
+```
+
+手改了也没用：下一次同步会覆盖回去，且 pre-push 会拦。
+
+### 8.3 三道防线（都不依赖"记得"）
+
+| 防线 | 位置 | 行为 |
+|---|---|---|
+| 1 本地 | `.githooks/pre-push` | 推送前检查：可机械修复的自动修 + 暂存；需人写语义的则**拒绝推送** |
+| 2 远端 | `.github/workflows/docs-sync.yml` | 钩子没启用 / 被 `--no-verify` 绕过时兜底 |
+| 3 手动 | `tools/sync-docs.ps1` | 任何时候可跑，`-Fix` 自动修 |
+
+启用本地钩子（**新克隆的仓库执行一次**；`new-project.ps1` 生成的项目已自动启用）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\install-hooks.ps1
+```
+
+> `core.hooksPath` 是 git 本地配置，不随仓库分发，克隆时不会被带过去；
+> 自检第 1 项会检查它，没启用就报红。
+
+### 8.4 脚本能自动修什么、不能修什么
+
+| 检查项 | 自动修 | 说明 |
+|---|---|---|
+| README 版本行 | ✅ | 从最新可达 tag 推导 |
+| README §5 状态标题 | ✅ | 同上 |
+| CHANGELOG 有 `[Unreleased]` | ✅ | 自动补段落 |
+| CHANGELOG 有最新 tag 条目 | ✅ | 从 **tag 注释**生成草稿（无注释则退化为提交列表），标注"未经人工润色" |
+| README 提到所有实际存在的资产 | ❌ **只报告** | 见下 |
+
+**为什么最后一项故意不自动修**：往目录地图里自动插行只会写出读不懂的文案，
+而"看起来对但说不通"的文档**比缺失更糟**——它让人误以为已经写清楚了。
+所以脚本负责**发现**（哪句话缺了），语义补充留给 agent：看到 `sync-docs.ps1` 报
+"README 未提及 xxx"，就在 §1 目录地图里补一行，说明它是什么、什么时候用。
+
+> 同理，CHANGELOG 草稿也标注"未经人工润色"：有实质变更时**润色文字，但不要改版本号与日期**——
+> 门禁正是据此判定，改了会重新变红。
+
+### 8.5 发版顺序（照做即可，不会红）
+
+```powershell
+# 1. 先提交、打 tag（tag 注释会成为 CHANGELOG 草稿的素材，值得认真写）
+git tag -a v1.5.2 -m "v1.5.2 — 一句话说清这次改了什么"
+
+# 2. 同步文档（自动补版本号与 CHANGELOG 草稿）
+powershell -ExecutionPolicy Bypass -File tools\sync-docs.ps1 -Fix
+
+# 3. 看一眼 CHANGELOG 草稿，润色文字
+# 4. 提交文档，推送（pre-push 会再校验一次）
+git commit -am "docs: 同步 v1.5.2"
+git push
+```
+
+**顺序为什么是"先 tag 后同步"**：文档的事实源是 tag。先写文档再打 tag 等于又回到
+"人猜版本号"，正是这次要消灭的问题。若确实需要预写，用 `-Version 1.5.2` 显式指定，
+但正常的推送流程不需要它。

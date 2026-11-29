@@ -119,6 +119,20 @@ foreach ($sub in @('pipeline', 'prompts')) {
     }
 }
 
+# git 钩子：BOM 拦截 + 推送前文档同步
+# 为什么复制：core.hooksPath 是本地配置不随仓库分发，钩子文件必须先在仓库里存在，
+# 才能在 git init 后指向它。否则新项目从一开始就没有这两道防线。
+$hooksSrc = Join-Path $FrameworkRoot '.githooks'
+if (Test-Path $hooksSrc) {
+    $hooksDst = Join-Path $Path '.githooks'
+    New-Item -ItemType Directory -Force -Path $hooksDst | Out-Null
+    Copy-Item (Join-Path $hooksSrc '*') $hooksDst -Recurse -Force
+    $hn = (Get-ChildItem $hooksDst -File).Count
+    Say "    .githooks/（$hn 个钩子）" Green
+} else {
+    Say "    !! .githooks/ 缺失，新项目将没有 BOM 与文档同步防线" Yellow
+}
+
 # 脚手架：AGENTS.md / .gitattributes / CHANGELOG / 项目约定
 $today = (Get-Date).ToString('yyyy-MM-dd')
 $scaffoldMap = @(
@@ -263,6 +277,14 @@ if (-not $NoGit) {
         $initOk = ($LASTEXITCODE -eq 0)
         # 主分支统一 main（git 2.28+）
         & $git symbolic-ref HEAD refs/heads/main > $null 2>&1
+
+        # 自动启用仓库钩子（BOM 拦截 + 推送前文档同步）。
+        # 为什么必须在这里做：git 的 core.hooksPath 是【本地配置】，不随仓库分发，
+        # 克隆或新建仓库都不会自动生效。若交给用户"记得执行一次"，
+        # 就等于把防线建立在人的记忆上——而这类"靠自觉"的保护迟早会失效。
+        & $git config core.hooksPath .githooks > $null 2>&1
+        $hooksOk = ($LASTEXITCODE -eq 0) -and (Test-Path (Join-Path $Path '.githooks'))
+
         # 让 .gitattributes 的 eol=lf 立即对整个工作区生效
         & $git add --renormalize . > $null 2>&1
 
@@ -281,12 +303,18 @@ if (-not $NoGit) {
         } else {
             Say "    !! git 初始化失败，请检查 git 是否可用" Yellow
         }
+        if ($hooksOk) {
+            Say "    仓库钩子已启用（BOM 拦截 + 推送前文档同步）✔" Green
+        } else {
+            Say "    !! 仓库钩子未启用：手动执行 tools\install-hooks.ps1" Yellow
+        }
     } finally {
         Pop-Location
         $ErrorActionPreference = $prevEAP
     }
 } else {
     Say "`n==> [4/6] 跳过 git 初始化（-NoGit）" DarkGray
+    Say "    注意：-NoGit 时钩子也不会启用，需先 git init 再跑 tools\install-hooks.ps1" DarkGray
 }
 
 # ---------- 5. 自检 ----------

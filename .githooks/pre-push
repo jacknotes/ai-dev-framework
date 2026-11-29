@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# ------------------------------------------------------------
+# pre-push：推送前强制文档与最新 tag 一致（文档同步门禁）
+#
+# 为什么放在 pre-push 而不是 pre-commit：
+#   版本漂移是"发布态"问题，不是"提交态"问题。提交阶段 tag 可能还没打
+#   （正常发版顺序是先提交、再打 tag），此时强制同步会逼人写假版本号。
+#   推送是"对外发布"的动作，此刻文档必须是准的——这才是正确的判定时机。
+#
+# 为什么允许自动改写工作区（与 pre-commit 只拦不修不同）：
+#   pre-commit 改写会让"提交内容"与"入库内容"不一致，极难排查；
+#   pre-push 改写的是【尚未推送的工作区文件】，人看得到、也来得及复核。
+#   而且推送被中断比文档漂移更显眼，不存在"悄悄改坏"的风险。
+#
+# 钩子的三种结论：
+#   1) 文档已一致        → 放行
+#   2) 可机械修复        → 自动修复 + 暂存 + 明确告知 → 放行
+#                          （改动会进入下一次提交；本次推送的内容不受影响，
+#                            所以这里必须打印醒目提示，不能假装无事发生）
+#   3) 需要人/agent 补写 → 拒绝推送，并给出确切命令
+#
+# 启用：git config core.hooksPath .githooks
+# ------------------------------------------------------------
+set -uo pipefail
+
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+cd "$ROOT" || exit 0
+
+if [ ! -f tools/sync-docs.ps1 ]; then
+  echo "[docs-sync] 未找到 tools/sync-docs.ps1，跳过文档同步检查"
+  exit 0
+fi
+
+# 找 PowerShell：优先 pwsh（7+），退化到 Windows PowerShell 5.1
+PS=""
+if command -v pwsh >/dev/null 2>&1; then
+  PS="pwsh"
+elif command -v powershell >/dev/null 2>&1; then
+  PS="powershell"
+elif [ -x "/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe" ]; then
+  PS="/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+fi
+
+if [ -z "$PS" ]; then
+  # 没装 PowerShell 的机器（纯 Linux CI）不该被本地钩子拦住——
+  # CI 里有独立的 docs-sync job 兜底，那里一定会跑。
+  echo "[docs-sync] 未找到 PowerShell，跳过本地检查（CI 会兜底）"
+  exit 0
+fi
+
+run_sync() {
+  "$PS" -NoProfile -ExecutionPolicy Bypass -File tools/sync-docs.ps1 "$@" 2>&1
+}
+
+echo "[docs-sync] 推送前检查文档与最新 tag 是否一致..."
+
+if run_sync; then
+  echo "[docs-sync] 通过"
+  exit 0
+fi
+
+echo ""
+echo "[docs-sync] 检测到可机械修复的漂移，尝试自动修复..."
+if run_sync -Fix; then
+  # 修复后重新暂存，让修复结果进入下一次提交
+  git add README.md CHANGELOG.md 2>/dev/null || true
+  echo ""
+  echo "================================================================"
+  echo "  已自动同步文档（README / CHANGELOG），并暂存（git add）。"
+  echo "  注意：这些改动【尚未提交】，会在你下一次 commit 时入库。"
+  echo "  建议现在补一次提交，避免工作区脏着推："
+  echo "    git commit -m \"docs: 同步版本号到 $(git describe --tags --abbrev=0 2>/dev/null || echo '最新 tag')\""
+  echo "================================================================"
+  echo ""
+  exit 0
+fi
+
+echo ""
+echo "================================================================"
+echo "  推送被拒绝：文档仍与最新 tag 不一致。"
+echo ""
+echo "  tools/sync-docs.ps1 只能机械修复版本号/CHANGELOG 草稿；"
+echo "  剩下的是【需要人来写的语义内容】（例如新增的目录/工具没写进 README）。"
+echo "  脚本故意不自动生成这些文字——编造出来的文档比缺失更糟。"
+echo ""
+echo "  请按上面的清单逐条补齐，然后重试推送。"
+echo "================================================================"
+exit 1

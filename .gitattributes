@@ -14,6 +14,10 @@
 # ---- 必须永远是 LF 的文件（否则无法执行）----
 *.sh          text eol=lf
 *.bash        text eol=lf
+# git 钩子没有扩展名，必须单独锁定：CRLF 的钩子会被 Git for Windows
+# 直接判为无法执行（$'\r': command not found），而且【门禁会静默失效】——
+# 不报错、不拦截，人以为有保护。这类"静默失效"比报错危险得多。
+.githooks/*   text eol=lf
 Dockerfile*   text eol=lf
 *.yml         text eol=lf
 *.yaml        text eol=lf

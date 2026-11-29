@@ -55,8 +55,17 @@ done
 if [ "$bad" -gt 0 ]; then
   echo ""
   echo "提交被拒绝：$bad 个 .ps1 缺少 UTF-8 BOM。"
-  echo "修复：powershell -ExecutionPolicy Bypass -File tools\\run.ps1 check"
-  echo "（run.ps1 会自动补 BOM；它是纯 ASCII 的，自己不会丢 BOM）"
+  # 提示修复方式时先判断脚本是否存在：框架仓库有 tools/run.ps1，
+  # 派生项目不一定有。指向不存在的脚本比不给提示更糟。
+  if [ -f "tools/run.ps1" ]; then
+    echo "修复：powershell -ExecutionPolicy Bypass -File tools\\run.ps1 check"
+    echo "（run.ps1 会自动补 BOM；它是纯 ASCII 的，自己不会丢 BOM）"
+  else
+    echo "修复：给文件补 UTF-8 BOM（用支持 'UTF-8 with BOM' 的编辑器保存）。"
+    echo "      PowerShell 手工修复："
+    echo "      \$p='<文件路径>'; \$t=[IO.File]::ReadAllText(\$p,[Text.UTF8Encoding]::new(\$false));"
+    echo "      [IO.File]::WriteAllText(\$p,\$t,[Text.UTF8Encoding]::new(\$true))"
+  fi
   exit 1
 fi
 
