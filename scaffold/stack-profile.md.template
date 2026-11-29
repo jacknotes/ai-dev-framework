@@ -1,0 +1,78 @@
+# 技术栈画像（Stack Profile）
+
+> 本文件告诉 AI 流水线：**这个项目怎么构建、怎么测、代码放在哪**。
+> 编排器（`pipeline/pipeline.workflow.js`）在启动时读取本文件顶部的 YAML 块，
+> 用它决定「默认允许修改哪些目录」——因此**改了目录结构就必须同步改这里**，否则 AI 会改错地方。
+>
+> 这是 `docs/03` §2.1 设计的 "stack profile" 的落地实现。
+> 角色（前端/后端/评审/测试）与技术栈解耦：角色管职责，本文件管命令与布局。
+
+---
+
+## 1. 机器可读配置（编排器解析这一段）
+
+```yaml
+# ---- 必填 ----
+stack: {{STACK}}                 # 技术栈标识，与 templates/ 下的目录名一致
+frontend_dirs: {{FRONTEND_DIRS}}   # 前端代码目录（没有前端就是 []）
+backend_dirs: {{BACKEND_DIRS}}     # 后端代码目录
+default_scope: {{DEFAULT_SCOPE}}   # quickfix 档默认可改范围：frontend | backend | both
+test_dirs: [tests]               # 集成/UI/性能/安全用例目录
+docs_dirs: [docs]                # 文档目录
+
+# ---- 可选：便于 AI 理解，不参与判定 ----
+frontend_stack: {{FRONTEND_STACK}}
+backend_stack: {{BACKEND_STACK}}
+package_manager: {{PACKAGE_MANAGER}}
+```
+
+**字段说明**：
+
+| 字段 | 用途 | 缺失时编排器的行为 |
+|---|---|---|
+| `frontend_dirs` | 前端可改目录 | 视为无前端 |
+| `backend_dirs` | 后端可改目录 | 视为无后端 |
+| `default_scope` | quickfix 档默认范围 | 按实际存在的目录推断 |
+| `test_dirs` | 测试用例目录（AI 不应改业务代码） | 默认 `tests` |
+
+> **为什么需要它**：编排器不该认识 "npm" 或 "go test"（那是 `scripts/` 的事），
+> 但它**必须知道目录布局**才能限定 AI 的修改范围（铁律四：只改自己职责的目录）。
+> 把布局写成数据，比在编排器里硬编码 `frontend/`/`backend/` 更可靠——
+> 后者在 `jsp-servlet`（无 `frontend/`）上会指向不存在的目录。
+
+---
+
+## 2. 目录职责
+
+| 目录 | 谁可以改 | 内容 |
+|---|---|---|
+| `frontend/` | 前端智能体 | 页面、组件、前端单测 |
+| `backend/` | 后端智能体 | 接口实现、后端单测 |
+| `tests/` | **仅测试/安全智能体** | 集成/UI/性能/安全用例 |
+| `scripts/` | 架构师（受控） | 五入口门禁契约 |
+| `docs/` | 各角色产出 | 需求/架构/契约/报告 |
+
+---
+
+## 3. 命令入口（真正的命令在 scripts/ 里，本表只是索引）
+
+| 入口 | 本项目对应实现 |
+|---|---|
+| `scripts/lint.sh` | 见脚本 |
+| `scripts/build.sh` | 见脚本 |
+| `scripts/test.sh` | 见脚本 |
+| `scripts/health.sh` | 见脚本 |
+| `scripts/e2e.sh` | 见脚本 |
+| `scripts/perf.sh` | （可选）性能门禁 |
+
+> 编排器**只认这 5+1 个脚本名**，不认具体命令。
+> 换技术栈时只重写脚本，本文件同步改 §1 的目录配置即可。
+
+---
+
+## 4. 修改本文件的时机
+
+- ✅ **改了目录结构**（如把 `backend/` 改成 `server/`）→ 必须同步 §1
+- ✅ **新增/移除前端** → 必须同步 `frontend_dirs`
+- ✅ **换技术栈** → 同步 `stack` 与 §1 全部字段，并重写 `scripts/`
+- ❌ 只改业务代码 → 不需要动本文件

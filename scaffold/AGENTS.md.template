@@ -63,11 +63,15 @@ DSH 给每个子智能体注入"会话所在目录"的 AGENTS.md 指令链——
 
 ## 3. 目录职责（改错目录 = 返工）
 
+> **目录布局以 `docs/stack-profile.md` 为准。** 该文件的 YAML 块声明 `frontend_dirs` / `backend_dirs`，
+> 编排器据此限定 AI 的修改范围。本项目若没有前端目录，`frontend_dirs` 就是 `[]`——不要假设 `frontend/` 存在。
+> **改了目录结构必须同步改它**，否则 AI 会改错地方。
+
 | 目录 | 谁可以改 | 内容 |
 |---|---|---|
 | `docs/requirements.md` | PM 智能体 | 需求 + **可测**验收标准 |
 | `docs/architecture.md`<br>`docs/api-spec.yaml` | 架构师智能体 | 技术选型、架构图、**接口契约** |
-| `frontend/` `backend/` | 对应开发智能体 | 实现 + 单元测试 |
+| `frontend/` `backend/`（以栈画像为准） | 对应开发智能体 | 实现 + 单元测试 |
 | `tests/` | **仅独立测试/安全智能体** | 集成/UI/性能/安全用例 |
 | `deploy/` | 运维智能体 | 隔离环境 IaC |
 | `scripts/` | 架构师（受控） | 五入口契约 |

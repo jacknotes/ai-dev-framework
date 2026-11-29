@@ -101,6 +101,24 @@ foreach ($sub in @('docker', 'local')) {
     }
 }
 
+# 编排器与角色提示词：项目自包含
+# 为什么必须复制（此前缺失，导致 AGENTS.md 指引「在本项目目录运行流水线」却无脚本可跑）：
+#   pipeline/pipeline.workflow.js 只调 scripts/*.sh，【不含任何栈专属命令】，
+#   所以同一份编排逻辑适用于所有技术栈；栈差异全部由各项目的 scripts/ 与
+#   docs/stack-profile.md 承担。复制是安全的，且能让项目锁定自己的流水线版本。
+foreach ($sub in @('pipeline', 'prompts')) {
+    $src = Join-Path $FrameworkRoot $sub
+    if (Test-Path $src) {
+        $dst = Join-Path $Path $sub
+        New-Item -ItemType Directory -Force -Path $dst | Out-Null
+        Copy-Item (Join-Path $src '*') $dst -Recurse -Force
+        $n = (Get-ChildItem $dst -Recurse -File).Count
+        Say "    $sub/（$n 个文件）" Green
+    } else {
+        Say "    !! $sub/ 缺失，流水线将无法在本项目内运行" Yellow
+    }
+}
+
 # 脚手架：AGENTS.md / .gitattributes / CHANGELOG / 项目约定
 $today = (Get-Date).ToString('yyyy-MM-dd')
 $scaffoldMap = @(
@@ -137,6 +155,48 @@ foreach ($d in @('docs\test', 'docs\review', 'tests\e2e', 'tests\performance')) 
     if (-not (Test-Path $keeper)) { Set-Content -Path $keeper -Value '' -Encoding ASCII }
 }
 Say "    docs/test, docs/review, tests/e2e, tests/performance" Green
+
+# ---------- 2d. 生成技术栈画像 docs/stack-profile.md ----------
+# 为什么需要它：编排器必须知道"这个项目的代码在哪几个目录"才能限定 AI 的修改范围
+# （铁律四：只改自己职责的目录）。不同栈目录不同——jsp-servlet 就没有 frontend/，
+# 若编排器硬编码 frontend/backend 就会指向不存在的目录。
+# 做法：以【实际探测到的目录】为准，栈查表只作为补充说明，避免表与实际不符。
+$stackMeta = @{
+    'react-python' = @{ fe = 'React + TypeScript + Vite'; be = 'Python + FastAPI'; pm = 'npm / pip' }
+    'vue-go'       = @{ fe = 'Vue 3 + TypeScript + Vite'; be = 'Go + Gin';        pm = 'npm / go mod' }
+    'java-spring'  = @{ fe = 'React + TypeScript + Vite'; be = 'Java + Spring Boot'; pm = 'npm / Maven' }
+    'dotnet'       = @{ fe = 'React + TypeScript + Vite'; be = 'C# + ASP.NET Core'; pm = 'npm / NuGet' }
+    'jsp-servlet'  = @{ fe = '(无独立前端，JSP 页面在 backend/ 内)'; be = 'Java + Servlet/JSP'; pm = 'Maven' }
+}
+$meta = $stackMeta[$Stack]
+if (-not $meta) { $meta = @{ fe = '（未登记）'; be = '（未登记）'; pm = '（未登记）' } }
+
+# 实际探测目录（以文件系统为准，不信任查表）
+$hasFe = Test-Path (Join-Path $Path 'frontend')
+$hasBe = Test-Path (Join-Path $Path 'backend')
+$feDirs = if ($hasFe) { '[frontend]' } else { '[]' }
+$beDirs = if ($hasBe) { '[backend]' } else { '[]' }
+# 默认 scope：两端都有=both；只有一端=该端；都没有=both（保守，交由人工判断）
+$defaultScope = if ($hasFe -and $hasBe) { 'both' } elseif ($hasFe) { 'frontend' } elseif ($hasBe) { 'backend' } else { 'both' }
+
+$profileSrc = Join-Path (Join-Path $FrameworkRoot 'scaffold') 'stack-profile.md.template'
+$profileDst = Join-Path $Path 'docs\stack-profile.md'
+if (Test-Path $profileSrc) {
+    $pc = [System.IO.File]::ReadAllText($profileSrc, [System.Text.Encoding]::UTF8)
+    $pc = $pc.Replace('{{PROJECT_NAME}}', $Name).
+              Replace('{{STACK}}', $Stack).
+              Replace('{{DATE}}', $today).
+              Replace('{{FRONTEND_DIRS}}', $feDirs).
+              Replace('{{BACKEND_DIRS}}', $beDirs).
+              Replace('{{DEFAULT_SCOPE}}', $defaultScope).
+              Replace('{{FRONTEND_STACK}}', $meta.fe).
+              Replace('{{BACKEND_STACK}}', $meta.be).
+              Replace('{{PACKAGE_MANAGER}}', $meta.pm)
+    [System.IO.File]::WriteAllText($profileDst, $pc, (New-Object System.Text.UTF8Encoding($false)))
+    Say "    docs/stack-profile.md（前端=$feDirs 后端=$beDirs 默认范围=$defaultScope）" Green
+} else {
+    Say "    !! scaffold/stack-profile.md.template 缺失，跳过栈画像" Yellow
+}
 
 # 沙箱忽略项
 $gitignore = Join-Path $Path '.gitignore'
@@ -257,7 +317,18 @@ Say "下一步（按顺序）：" Cyan
 Say "  1. 写需求：编辑 docs\requirements.md（验收标准必须可测）" Gray
 Say "  2. 让 AI 开工：在项目目录里对它说" Gray
 Say "     「按 AGENTS.md 和 docs\requirements.md 实现 FR-1」" White
-Say "  3. 装依赖：cd frontend; npm install  /  cd backend; pip install -r requirements.txt" Gray
+Say "  3. 装依赖（按本项目实际栈，详见 docs\stack-profile.md）：" Gray
+if ($hasFe) { Say "       前端：cd frontend; npm install" Gray }
+if ($hasBe) {
+    switch ($Stack) {
+        'react-python' { Say "       后端：cd backend; pip install -r requirements.txt" Gray }
+        'vue-go'       { Say "       后端：cd backend; go mod download" Gray }
+        'java-spring'  { Say "       后端：cd backend; mvn -B dependency:go-offline" Gray }
+        'dotnet'       { Say "       后端：cd backend; dotnet restore" Gray }
+        'jsp-servlet'  { Say "       后端：cd backend; mvn -B dependency:go-offline" Gray }
+        default        { Say "       后端：见 backend/ 内的依赖说明" Gray }
+    }
+}
 Say "  4. 跑门禁：bash scripts/lint.sh && bash scripts/build.sh && bash scripts/test.sh" Gray
 Say "     有 Docker：powershell -File deploy\docker\up.ps1; powershell -File deploy\docker\verify.ps1" Gray
 Say "     无 Docker：powershell -File deploy\local\setup.ps1; powershell -File deploy\local\up.ps1; powershell -File deploy\local\verify.ps1" Gray

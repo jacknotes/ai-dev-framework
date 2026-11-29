@@ -128,8 +128,14 @@ powershell -ExecutionPolicy Bypass -File tools\verify-framework.ps1 -Stack my-st
 powershell -ExecutionPolicy Bypass -File tools\new-project.ps1 -Name 我的项目 -Stack react-python -Path D:\ai\我的项目
 ```
 
-生成的是**独立的新仓库**，自带 `AGENTS.md`、`docs/`、五入口 `scripts/`、CI、隔离环境。
-详见 `docs/00-快速开始.md`。
+生成的是**独立的新仓库**，自带 `AGENTS.md`、`docs/`、五入口 `scripts/`、CI、隔离环境，
+以及 `pipeline/` + `prompts/`（**项目自包含，可在项目内直接跑流水线**）和 `docs/stack-profile.md`（技术栈画像）。
+
+**技术栈画像（v2.4）**：`docs/stack-profile.md` 顶部的 YAML 块告诉编排器"代码在哪几个目录"
+（`frontend_dirs` / `backend_dirs` / `default_scope`）。编排器据此限定 AI 的修改范围，
+**不再硬编码 `frontend/`**——`jsp-servlet` 没有前端目录，硬编码会指向不存在的路径。
+→ **改了目录结构必须同步改这个文件**，否则 AI 会改错地方。
+详见 [`docs/04`](docs/04-门禁与命令契约.md) §4.3。
 
 **对话式引导协议（用户在框架仓库会话中表达开发意图时，按此引导）：**
 

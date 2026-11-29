@@ -140,6 +140,21 @@ if (args && Array.isArray(args.tasks) && args.tasks.length > 0) {
   }
 }
 
+// ---------- 技术栈画像（v2.4 新增）----------
+// 为什么需要：编排器必须知道"代码在哪几个目录"才能限定 AI 的修改范围（铁律四）。
+// 此前硬编码 frontend/ 与 backend/，在 jsp-servlet（无 frontend/）上会指向不存在的目录。
+//
+// 设计：布局写成数据（docs/stack-profile.md 的 YAML 块），编排器读数据而非假设。
+//   读不到时退化为"探测实际存在的目录"，仍不硬编码。
+// 注意：workflow 脚本无文件系统权限，必须借一次低档会话读取——与提交校验共用同一类执行器。
+const STACK_PROFILE_DEFAULT = {
+  stack: "unknown",
+  frontendDirs: ["frontend"],
+  backendDirs: ["backend"],
+  defaultScope: "both",
+  source: "default（未读到 stack-profile.md）",
+};
+
 // ---------- 角色提示词（精简内联版；prompts/ 原文用于人工会话，见 docs/04 §4.1）----------
 // v2 瘦身：开发智能体的注入材料 = 契约/架构 + 本任务清单，不注入全文需求与架构长文。
 // v2.2：补齐此前"只存在于代码里"的隐形角色（developer/fixer/门禁执行器）的职责说明，
@@ -150,8 +165,8 @@ const ROLE = {
 预算：文档写进文件，返回只给【验收标准清单摘要，≤200 字】。`,
   architect: `你是架构师智能体。基于 docs/requirements.md 完成技术选型、系统架构图(Mermaid)、接口契约(OpenAPI)，写入 docs/architecture.md 和 docs/api-spec.yaml。只产出设计，不写实现代码。
 预算：设计写进文件，返回只给【技术选型 + 接口清单摘要，≤200 字】；任务清单用 JSON 返回（见编排器要求）。`,
-  frontend: `你是前端开发智能体。严格遵循 docs/api-spec.yaml，只修改 frontend/ 目录，编写代码与单元测试。不碰后端与测试用例。`,
-  backend: `你是后端开发智能体。严格遵循 docs/api-spec.yaml，只修改 backend/ 目录，编写代码与单元测试。不碰前端与测试用例。`,
+  frontend: `你是前端开发智能体。严格遵循 docs/api-spec.yaml，只修改 {{FRONTEND_DIRS}} 目录，编写代码与单元测试。不碰后端与测试用例。`,
+  backend: `你是后端开发智能体。严格遵循 docs/api-spec.yaml，只修改 {{BACKEND_DIRS}} 目录，编写代码与单元测试。不碰前端与测试用例。`,
   developer: `你是开发智能体。严格遵循 docs/api-spec.yaml 的接口契约，只修改编排器指定的目录，编写代码与单元测试，不碰 tests/ 与 scripts/ 与 docs/。
 自测只跑 bash scripts/test.sh（lint/build 由门禁统一跑，不要重复跑，那是纯浪费）。
 完成后【立刻】git add -A && git commit -m "<type>(<scope>): <本任务标题>"——增量提交让评审只看一个 diff、失败重跑不丢成果。
@@ -341,6 +356,78 @@ async function reviewWithLoop(reviewPrompt, label, phaseName, repairContext) {
   return { verdict: "reject", issues: [], summary: "评审循环异常退出", rounds: MAX_REVIEW_LOOP + 1, review: null };
 }
 
+// ---------- 阶段 -1：读取技术栈画像（v2.4）----------
+// 目的：确定"代码在哪些目录"，供开发角色限定修改范围、供任务拆解生成默认 paths。
+// 读不到就退化探测真实目录——绝不硬编码 frontend/backend（jsp-servlet 无 frontend/）。
+let STACK = Object.assign({}, STACK_PROFILE_DEFAULT);
+{
+  const raw = await agent(
+    `你是项目布局探测执行器。在目录 ${ROOT} 下做两件事，如实回报，不修改任何文件。
+
+1) 若存在 docs/stack-profile.md，读取其中第一个 \`\`\`yaml 代码块，提取字段。
+2) 同时执行 ls -d frontend backend 2>/dev/null 探测真实目录。
+
+回报格式严格如下，不要解释：
+PROFILE: <找到 stack-profile.md 且含 yaml 块写 FOUND，否则写 ABSENT>
+FRONTEND_DIRS: <YAML 里的 frontend_dirs 原样；无则 UNKNOWN>
+BACKEND_DIRS: <YAML 里的 backend_dirs 原样；无则 UNKNOWN>
+DEFAULT_SCOPE: <YAML 里的 default_scope 原样；无则 UNKNOWN>
+STACK: <YAML 里的 stack 原样；无则 UNKNOWN>
+EXIST_FRONTEND: <探测到 frontend 目录写 YES，否则 NO>
+EXIST_BACKEND: <探测到 backend 目录写 YES，否则 NO>`,
+    Object.assign({ label: "读取栈画像", phase: "栈画像" }, optsFor())
+  );
+  const t = String(raw || "");
+  const get = (k) => {
+    const m = t.match(new RegExp(k + ":\\s*([^\\n]*)"));
+    return m ? m[1].trim() : "";
+  };
+  const parseDirs = (s) => {
+    // 支持 [frontend] / [frontend, web] / [] 三种写法
+    if (!s || s === "UNKNOWN") return null;
+    const inner = s.replace(/^\[|\]$/g, "").trim();
+    if (!inner) return [];
+    return inner.split(/[,\s]+/).map((x) => x.replace(/^["']|["']$/g, "").trim()).filter(Boolean);
+  };
+
+  const fe = parseDirs(get("FRONTEND_DIRS"));
+  const be = parseDirs(get("BACKEND_DIRS"));
+  const exFe = get("EXIST_FRONTEND") === "YES";
+  const exBe = get("EXIST_BACKEND") === "YES";
+  const profileFound = get("PROFILE") === "FOUND";
+
+  // 优先级：画像声明 > 实际探测 > 默认值。画像与探测冲突时以画像为准但记日志。
+  STACK.frontendDirs = fe !== null ? fe : (exFe ? ["frontend"] : []);
+  STACK.backendDirs = be !== null ? be : (exBe ? ["backend"] : []);
+  STACK.stack = get("STACK") && get("STACK") !== "UNKNOWN" ? get("STACK") : "unknown";
+  STACK.source = profileFound ? "docs/stack-profile.md" : "目录探测";
+
+  const ds = get("DEFAULT_SCOPE");
+  if (ds === "frontend" || ds === "backend" || ds === "both") {
+    STACK.defaultScope = ds;
+  } else {
+    // 未声明则按实际目录推断
+    STACK.defaultScope = STACK.frontendDirs.length && STACK.backendDirs.length
+      ? "both"
+      : STACK.frontendDirs.length ? "frontend"
+      : STACK.backendDirs.length ? "backend" : "both";
+  }
+
+  // 一致性告警：画像说有某目录但实际不存在 → 明确提示，不静默
+  if (profileFound) {
+    if (STACK.frontendDirs.length && !exFe) log(`[栈画像] ⚠ 声明 frontend_dirs=${JSON.stringify(STACK.frontendDirs)} 但未探测到 frontend/ 目录`);
+    if (STACK.backendDirs.length && !exBe) log(`[栈画像] ⚠ 声明 backend_dirs=${JSON.stringify(STACK.backendDirs)} 但未探测到 backend/ 目录`);
+  }
+  log(`[栈画像] 来源=${STACK.source} 栈=${STACK.stack} 前端=${JSON.stringify(STACK.frontendDirs)} 后端=${JSON.stringify(STACK.backendDirs)} 默认范围=${STACK.defaultScope}`);
+}
+
+// 把目录配置注入角色提示词（避免硬编码 frontend/backend）
+function fillDirs(s) {
+  const feTxt = STACK.frontendDirs.length ? STACK.frontendDirs.map((d) => d + "/").join("、") : "（本项目无独立前端）";
+  const beTxt = STACK.backendDirs.length ? STACK.backendDirs.map((d) => d + "/").join("、") : "（本项目无独立后端）";
+  return String(s).replace(/\{\{FRONTEND_DIRS\}\}/g, feTxt).replace(/\{\{BACKEND_DIRS\}\}/g, beTxt);
+}
+
 // ---------- 阶段 0：需求澄清 ----------
 phase("需求澄清");
 let requirements = "";
@@ -381,7 +468,7 @@ if (preTasks) {
   architecture = await agent(
     `${ROLE.architect}\n\n需求文档：${requirements}\n\n完成后返回架构设计与接口契约摘要。` +
     (taskwise
-      ? `\n\n同时完成【任务拆解】（这是编排器职能，docs/03 §1.4 规定不必单开会话）：把需求拆成可独立验收的任务清单，JSON 数组返回，每项含 id（如 T1）、title、acceptance（可测验收标准）、paths（涉及目录，如 frontend/ 或 backend/）。任务数以需求规模为准，通常 2-6 个。任务清单请同时写入 docs/pipeline-status.md。`
+      ? `\n\n同时完成【任务拆解】（这是编排器职能，docs/03 §1.4 规定不必单开会话）：把需求拆成可独立验收的任务清单，JSON 数组返回，每项含 id（如 T1）、title、acceptance（可测验收标准）、paths（涉及目录，从这些中选：${JSON.stringify([...STACK.frontendDirs, ...STACK.backendDirs])}）。任务数以需求规模为准，通常 2-6 个。任务清单请同时写入 docs/pipeline-status.md。`
       : ""),
     Object.assign({ label: "架构+拆解" }, optsForStrong())
   );
@@ -396,7 +483,7 @@ if (preTasks) {
     }
     tasks = (Array.isArray(tasks) && tasks.length > 0)
       ? tasks
-      : [{ id: "T1", title: "按需求完成实现", acceptance: String(args.requirement || ""), paths: ["frontend/", "backend/"] }];
+      : [{ id: "T1", title: "按需求完成实现", acceptance: String(args.requirement || ""), paths: [...STACK.frontendDirs, ...STACK.backendDirs] }];
     log(`任务拆解：${tasks.length} 个任务（${tasks.map((t) => t.id).join(", ")}）`);
   }
 } else {
@@ -444,18 +531,23 @@ ${archExcerpt}`;
 } else if (TEAM.coding === "parallel") {
   // ---- v1 兼容路径（当前 TEAMS 表已不使用，保留以备自定义预设）----
   [frontendResult, backendResult] = await parallel([
-    () => agent(`${ROLE.frontend}\n\n接口契约与架构：${architecture}\n\n任务：${tasks}\n\n完成后返回改动摘要与自测结果。`, Object.assign({ label: "前端开发", phase: "编码" }, optsForStrong())),
-    () => agent(`${ROLE.backend}\n\n接口契约与架构：${architecture}\n\n任务：${tasks}\n\n完成后返回改动摘要与自测结果。`, Object.assign({ label: "后端开发", phase: "编码" }, optsForStrong())),
+    () => agent(`${fillDirs(ROLE.frontend)}\n\n接口契约与架构：${architecture}\n\n任务：${tasks}\n\n完成后返回改动摘要与自测结果。`, Object.assign({ label: "前端开发", phase: "编码" }, optsForStrong())),
+    () => agent(`${fillDirs(ROLE.backend)}\n\n接口契约与架构：${architecture}\n\n任务：${tasks}\n\n完成后返回改动摘要与自测结果。`, Object.assign({ label: "后端开发", phase: "编码" }, optsForStrong())),
   ]);
   log(`前端：${frontendResult?.slice(0, 150) || "（无输出）"}`);
   log(`后端：${backendResult?.slice(0, 150) || "（无输出）"}`);
 } else {
   // ---- quickfix：单开发智能体，scope 限定可触碰的目录（最小权限）----
-  const scope = (args && args.scope) || "both";
+  // v2.4：scope 默认值来自栈画像，不再硬编码 "both"（jsp-servlet 无 frontend/）
+  const scope = (args && args.scope) || STACK.defaultScope;
+  const feTxt = STACK.frontendDirs.map((d) => d + "/").join("、");
+  const beTxt = STACK.backendDirs.map((d) => d + "/").join("、");
   const scopeRule =
-    scope === "frontend" ? "只允许修改 frontend/ 目录" :
-    scope === "backend" ? "只允许修改 backend/ 目录" :
-    "允许修改 frontend/ 与 backend/ 目录";
+    scope === "frontend"
+      ? (STACK.frontendDirs.length ? `只允许修改 ${feTxt} 目录` : `本项目未声明前端目录，禁止假设 frontend/ 存在——请按栈画像或实际目录判断`)
+      : scope === "backend"
+      ? (STACK.backendDirs.length ? `只允许修改 ${beTxt} 目录` : `本项目未声明后端目录，禁止假设 backend/ 存在——请按栈画像或实际目录判断`)
+      : `允许修改 ${[feTxt, beTxt].filter(Boolean).join(" 与 ") || "（本项目未声明代码目录，请先确认目录布局）"} 目录`;
   frontendResult = await agent(
     `你是开发智能体（quickfix 档）。${scopeRule}，不碰 tests/ 与 scripts/ 与 docs/。
 需求/缺陷描述：${requirements}
@@ -976,6 +1068,7 @@ const delivery = `交付摘要（${teamKey} 档）——改动：${changes.join(
 const FIXED_INJECT_PER_SESSION = 12000;
 const sessionCount = (() => {
   let n = 0;
+  n += 1;                                     // 读取栈画像（v2.4，所有档位）
   if (TEAM.pm) n += 1;                        // PM
   if (TEAM.architect) n += 1;                 // 架构（含拆解）
   if (TEAM.coding === "taskwise") n += tasks.length; // 开发×N
@@ -1012,6 +1105,14 @@ return {
     ...(healthPassed !== null ? { health: healthPassed } : {}),
   },
   skippedPhases: skipped,
+  // 技术栈画像（v2.4）：本次实际使用的目录配置，便于核对 AI 是否被限定了正确范围
+  stackProfile: {
+    source: STACK.source,
+    stack: STACK.stack,
+    frontendDirs: STACK.frontendDirs,
+    backendDirs: STACK.backendDirs,
+    defaultScope: STACK.defaultScope,
+  },
   reviewRounds: reviewOutcome ? reviewOutcome.rounds : 0,
   codingGateRounds: coding.attempts,
   // 提交状态：评审依据是否可信（v2.3）

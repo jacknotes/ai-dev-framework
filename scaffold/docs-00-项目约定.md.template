@@ -78,6 +78,7 @@
 .
 ├── AGENTS.md                 # ★ AI 进仓库先读这个
 ├── docs/
+│   ├── stack-profile.md      # ★ 技术栈画像（代码在哪几个目录，编排器读它）
 │   ├── requirements.md       # 需求 + 验收标准（你写）
 │   ├── architecture.md       # 架构 + 技术选型
 │   ├── api-spec.yaml         # 接口契约（前后端都以此为准）
@@ -85,6 +86,8 @@
 │   ├── runbook.md            # 运维手册
 │   ├── test/                 # 测试报告
 │   └── review/               # 评审记录
+├── pipeline/                 # AI 流水线编排脚本（本项目自带一份）
+├── prompts/                  # 11 个角色提示词
 ├── frontend/                 # 前端
 ├── backend/                  # 后端
 ├── tests/                    # 集成/UI/性能/安全（独立测试 AI 的领地）

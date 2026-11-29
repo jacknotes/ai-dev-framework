@@ -114,7 +114,21 @@ foreach ($a in $assets) {
 $promptCount = @(Get-ChildItem (Join-Path $FrameworkRoot 'prompts') -Filter *.md -ErrorAction SilentlyContinue).Count
 Add-Result -Category '资产' -Item 'prompts/' -Passed ($promptCount -ge 11) -Detail "$promptCount 个角色提示词（应 ≥ 11：9 规范角色 + fixer + gate-executor，见 docs/04 §4.1）"
 $scaffoldCount = @(Get-ChildItem (Join-Path $FrameworkRoot 'scaffold') -File -ErrorAction SilentlyContinue).Count
-Add-Result -Category '资产' -Item 'scaffold/' -Passed ($scaffoldCount -ge 4) -Detail "$scaffoldCount 个脚手架模板（应 ≥ 4）"
+Add-Result -Category '资产' -Item 'scaffold/' -Passed ($scaffoldCount -ge 5) -Detail "$scaffoldCount 个脚手架模板（应 ≥ 5）"
+
+# 技术栈画像模板（v2.4）：新项目靠它告诉编排器"代码在哪几个目录"。
+# 缺失会导致 new-project 生成的项目没有栈画像，编排器退化为目录探测——
+# 虽不致命，但 jsp-servlet 这类无 frontend/ 的项目会被误导，故单列检查。
+$profileTpl = Join-Path $FrameworkRoot 'scaffold\stack-profile.md.template'
+$profileOk = Test-Path $profileTpl
+Add-Result -Category '资产' -Item 'scaffold/stack-profile.md.template' -Passed $profileOk -Detail $(if ($profileOk) { '技术栈画像模板存在' } else { '缺失：新项目将无法生成 docs/stack-profile.md' })
+if ($profileOk) {
+    # 模板必须含全部占位符，否则 new-project 替换不完整，生成的文件会残留 {{...}}
+    $ptext = [System.IO.File]::ReadAllText($profileTpl, [System.Text.Encoding]::UTF8)
+    $needPh = @('{{STACK}}', '{{FRONTEND_DIRS}}', '{{BACKEND_DIRS}}', '{{DEFAULT_SCOPE}}')
+    $missingPh = @($needPh | Where-Object { $ptext -notmatch [regex]::Escape($_) })
+    Add-Result -Category '资产' -Item 'stack-profile 占位符' -Passed ($missingPh.Count -eq 0) -Detail $(if ($missingPh.Count -eq 0) { "4 个占位符齐全" } else { "缺少: " + ($missingPh -join ', ') })
+}
 
 # ---------- 2. 确定要检查的模板 ----------
 $tplRoot = Join-Path $FrameworkRoot 'templates'
