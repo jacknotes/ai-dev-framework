@@ -8,9 +8,13 @@
       2. 所有 *.sh 必须能通过 bash -n 语法检查
       3. 所有 *.sh 必须是 LF 换行（CRLF 会让 bash 直接失效）
       4. 所有文本文件必须是合法 UTF-8
-      5. 门禁脚本禁止出现吞码写法（|| true / ; exit 0）
-      6. 框架关键资产存在（docs / prompts / pipeline / deploy / .gitattributes / AGENTS.md）
-      7. 每个门禁脚本首行必须是 shebang
+      5. 含非 ASCII 字符的 *.ps1 必须有 UTF-8 BOM
+         （否则 PowerShell 5.1 按 ANSI/GBK 解码中文，报与编码无关的语法错误；
+           注意：丢 BOM 的文件仍是合法 UTF-8，第 4 项检测不出来，故必须单列）
+         → 加 -Fix 可自动补 BOM（写回后重新读盘验证，不假定成功）
+      6. 门禁脚本禁止出现吞码写法（|| true / ; exit 0）
+      7. 框架关键资产存在（docs / prompts / pipeline / deploy / .gitattributes / AGENTS.md）
+      8. 每个门禁脚本首行必须是 shebang
 
     退出码：0 = 全部通过，非 0 = 有失败项。
 
@@ -19,6 +23,14 @@
 
 .PARAMETER SkipSyntax
     跳过 bash -n 语法检查（无 Git Bash 时用）
+
+.PARAMETER Fix
+    自动修复可安全自动修复的问题（目前仅：给含中文的 .ps1 补 UTF-8 BOM）。
+    修复后会在同一次运行中重新读盘验证，不会"假定成功"。
+    只改编码头与换行符，不改文件内容语义；文件不是合法 UTF-8 时拒绝改写。
+
+.EXAMPLE
+    pwsh -File tools\verify-framework.ps1 -Fix
 
 .EXAMPLE
     pwsh -File tools\verify-framework.ps1
@@ -30,13 +42,19 @@
 param(
     [string]$Stack,
     [switch]$SkipSyntax,
-    [switch]$Json
+    [switch]$Json,
+    [switch]$Fix
 )
 
 $ErrorActionPreference = 'Continue'
 
 $FrameworkRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $GateNames = @('lint.sh', 'build.sh', 'test.sh', 'health.sh', 'e2e.sh')
+# 可选入口白名单（docs/04 §2）：允许存在、但缺失不算缺陷。
+# 严格只放行这一个——不要往里加东西，否则五入口契约会被悄悄扩大。
+# perf.sh 之所以是可选：没有压测工具链的栈（如 JSP 遗留系统）不该因此永远红，
+# 那会逼人写假脚本，反而破坏门禁诚实性。
+$OptionalGateNames = @('perf.sh')
 $results = New-Object System.Collections.ArrayList
 
 function Add-Result {
@@ -66,7 +84,7 @@ function ToPosix([string]$p) {
 Write-Host "==> 框架根: $FrameworkRoot" -ForegroundColor Cyan
 
 # ---------- 1. 框架关键资产 ----------
-Write-Host "`n==> [1/6] 框架关键资产" -ForegroundColor Cyan
+Write-Host "`n==> [1/7] 框架关键资产" -ForegroundColor Cyan
 $assets = @(
     'README.md',
     'AGENTS.md',
@@ -94,7 +112,7 @@ foreach ($a in $assets) {
     Add-Result -Category '资产' -Item $a -Passed $ok -Detail $(if ($ok) { '' } else { '缺失' })
 }
 $promptCount = @(Get-ChildItem (Join-Path $FrameworkRoot 'prompts') -Filter *.md -ErrorAction SilentlyContinue).Count
-Add-Result -Category '资产' -Item 'prompts/' -Passed ($promptCount -ge 9) -Detail "$promptCount 个角色提示词（应 ≥ 9）"
+Add-Result -Category '资产' -Item 'prompts/' -Passed ($promptCount -ge 11) -Detail "$promptCount 个角色提示词（应 ≥ 11：9 规范角色 + fixer + gate-executor，见 docs/04 §4.1）"
 $scaffoldCount = @(Get-ChildItem (Join-Path $FrameworkRoot 'scaffold') -File -ErrorAction SilentlyContinue).Count
 Add-Result -Category '资产' -Item 'scaffold/' -Passed ($scaffoldCount -ge 4) -Detail "$scaffoldCount 个脚手架模板（应 ≥ 4）"
 
@@ -110,7 +128,7 @@ if ($Stack) {
 }
 
 # ---------- 3. 五入口完整性 ----------
-Write-Host "`n==> [2/6] 五入口门禁完整性" -ForegroundColor Cyan
+Write-Host "`n==> [2/7] 五入口门禁完整性" -ForegroundColor Cyan
 foreach ($s in $stacks) {
     $scriptsDir = Join-Path $s.FullName 'scripts'
     if (-not (Test-Path $scriptsDir)) {
@@ -122,15 +140,20 @@ foreach ($s in $stacks) {
         $ok = Test-Path $p
         Add-Result '契约' "$($s.Name)/scripts/$g" $ok $(if ($ok) { '' } else { '门禁脚本缺失' })
     }
-    # 不应有约定外的 .sh
-    $extra = @(Get-ChildItem $scriptsDir -Filter *.sh | Where-Object { $GateNames -notcontains $_.Name })
+    # 不应有约定外的 .sh（可选入口白名单除外）
+    $extra = @(Get-ChildItem $scriptsDir -Filter *.sh | Where-Object { $GateNames -notcontains $_.Name -and $OptionalGateNames -notcontains $_.Name })
     if ($extra.Count -gt 0) {
         Add-Result '契约' "$($s.Name)/scripts 额外脚本" $false ("约定外: " + (($extra | ForEach-Object Name) -join ', '))
+    }
+    # 可选入口：存在就检查它是 LF + 有 shebang（由后续通用检查覆盖），这里只记录不判失败
+    $opt = @(Get-ChildItem $scriptsDir -Filter *.sh | Where-Object { $OptionalGateNames -contains $_.Name })
+    if ($opt.Count -gt 0) {
+        Add-Result '契约' "$($s.Name)/scripts 可选入口" $true ("已提供: " + (($opt | ForEach-Object Name) -join ', '))
     }
 }
 
 # ---------- 4. 换行符 ----------
-Write-Host "`n==> [3/6] 换行符（.sh 必须 LF）" -ForegroundColor Cyan
+Write-Host "`n==> [3/7] 换行符（.sh 必须 LF）" -ForegroundColor Cyan
 $allSh = @()
 foreach ($s in $stacks) {
     $allSh += @(Get-ChildItem (Join-Path $s.FullName 'scripts') -Filter *.sh -ErrorAction SilentlyContinue)
@@ -154,7 +177,7 @@ if (Test-Path $gaPath) {
 }
 
 # ---------- 5. UTF-8 合法性 ----------
-Write-Host "`n==> [4/6] UTF-8 编码合法性" -ForegroundColor Cyan
+Write-Host "`n==> [4/7] UTF-8 编码合法性" -ForegroundColor Cyan
 $textExts = @('.sh', '.md', '.ps1', '.js', '.yml', '.yaml', '.json', '.py', '.go', '.java', '.cs', '.ts', '.tsx', '.vue', '.xml', '.jsp')
 $scanDirs = @('templates', 'docs', 'prompts', 'pipeline', 'deploy', 'scaffold', 'tools', '.github')
 $checked = 0
@@ -177,8 +200,65 @@ foreach ($d in $scanDirs) {
 }
 Add-Result '编码' "已扫描 $checked 个文本文件" $true
 
+# ---------- 4.5 PowerShell 脚本的 BOM 检查 ----------
+Write-Host "`n==> [5/7] PowerShell 脚本 BOM（含中文必须有 BOM）" -ForegroundColor Cyan
+# 为什么这条必须存在（真实事故）：
+#   Windows PowerShell 5.1 读取 .ps1 时，若文件【无 BOM】，会按系统 ANSI 代码页（中文机器上是 GBK）解码。
+#   于是文件里的 UTF-8 中文变成乱码，字符串终止符可能被"吃掉"，报出
+#   "The string is missing the terminator" 之类与编码毫无关系的语法错误——排查成本极高。
+#
+# 更隐蔽的是：丢 BOM 的文件【仍然是合法 UTF-8】，所以上面的 UTF-8 合法性检查
+# 完全检测不出来（它只会报"非法 UTF-8 字节"）。这就是本检查项存在的理由。
+#
+# 规则：只要求【含非 ASCII 字符】的 .ps1 必须有 BOM。
+#   纯 ASCII 脚本在两种编码下解码结果一致，加 BOM 只是噪音，故不强制。
+$ps1Files = @(Get-ChildItem $FrameworkRoot -Recurse -File -Filter *.ps1 -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -notmatch 'node_modules|[\\/]\.git[\\/]' })
+$bomChecked = 0
+foreach ($f in $ps1Files) {
+    $bytes = [System.IO.File]::ReadAllBytes($f.FullName)
+    $hasBom = ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)
+    $hasNonAscii = $false
+    foreach ($b in $bytes) { if ($b -gt 0x7F) { $hasNonAscii = $true; break } }
+    if (-not $hasNonAscii) { continue }   # 纯 ASCII：不强制 BOM
+    $bomChecked++
+    $rel = $f.FullName.Substring($FrameworkRoot.Length + 1)
+    $bomOk = $hasBom
+    $bomDetail = ''
+    if (-not $hasBom -and $Fix) {
+        # ---- -Fix：自动补 BOM ----
+        # 修复方式：按 UTF-8 解码现有内容，再以 UTF-8 with BOM 写回。
+        # 前提是该文件已经是合法 UTF-8（上面的编码检查已验证过）；
+        # 若不是合法 UTF-8，强行"修复"会把乱码固化下来，所以这里再确认一次。
+        $fixed = $false
+        $fixErr = ''
+        try {
+            $strict = New-Object System.Text.UTF8Encoding($false, $true)
+            $text = $strict.GetString($bytes)          # 非法 UTF-8 会抛异常 → 不修
+            $text = $text -replace "`r`n", "`n"        # 统一 LF（.gitattributes 要求）
+            [System.IO.File]::WriteAllText($f.FullName, $text, (New-Object System.Text.UTF8Encoding($true)))
+            # 写回后【重新读盘验证】，而不是假定成功
+            $vBytes = [System.IO.File]::ReadAllBytes($f.FullName)
+            $fixed = ($vBytes.Length -ge 3 -and $vBytes[0] -eq 0xEF -and $vBytes[1] -eq 0xBB -and $vBytes[2] -eq 0xBF)
+        } catch {
+            $fixErr = $_.Exception.Message
+        }
+        if ($fixed) {
+            $bomOk = $true
+            $bomDetail = '已自动补 UTF-8 BOM（-Fix）'
+            Write-Host "  [已修复] $rel 补上 UTF-8 BOM" -ForegroundColor Yellow
+        } else {
+            $bomDetail = '缺少 UTF-8 BOM，且自动修复失败' + $(if ($fixErr) { "（$fixErr）" } else { '（文件不是合法 UTF-8，拒绝改写）' })
+        }
+    } elseif (-not $hasBom) {
+        $bomDetail = '缺少 UTF-8 BOM：PowerShell 5.1 会按 ANSI/GBK 解码中文，报出与编码无关的语法错误。用 "UTF-8 with BOM" 保存，或加 -Fix 自动补'
+    }
+    Add-Result 'BOM' $rel $bomOk $bomDetail
+}
+Add-Result 'BOM' "已检查 $bomChecked 个含中文的 .ps1" $true
+
 # ---------- 6. 吞码写法检查 ----------
-Write-Host "`n==> [5/6] 门禁脚本吞码写法" -ForegroundColor Cyan
+Write-Host "`n==> [6/7] 门禁脚本吞码写法" -ForegroundColor Cyan
 # docs/04 §2 硬性约束 4：禁止 cmd || true、cmd; exit 0 这类写法。
 #
 # 两种合法用法必须放行，否则会把正确代码判成缺陷：
@@ -218,7 +298,7 @@ if ($swallowFound.Count -gt 0) {
 }
 
 # ---------- 7. shebang + bash -n 语法 ----------
-Write-Host "`n==> [6/6] shebang 与语法检查" -ForegroundColor Cyan
+Write-Host "`n==> [7/7] shebang 与语法检查" -ForegroundColor Cyan
 foreach ($f in $allSh) {
     $rel = $f.FullName.Substring($FrameworkRoot.Length + 1)
     $first = Get-Content $f.FullName -TotalCount 1

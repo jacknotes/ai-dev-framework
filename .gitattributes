@@ -30,6 +30,16 @@ Dockerfile*   text eol=lf
 *.cmd         text eol=crlf
 *.bat         text eol=crlf
 
+# ---- PowerShell：必须保留 UTF-8 BOM ----
+# 为什么：Windows PowerShell 5.1 读 .ps1 时，若【无 BOM】会按系统 ANSI 代码页
+#   （中文机器上是 GBK）解码，UTF-8 中文变成乱码，报出 "The string is missing
+#   the terminator" 之类与编码无关的语法错误。丢 BOM 的文件【仍是合法 UTF-8】，
+#   所以普通编码检查抓不到——必须靠 tools/verify-framework.ps1 的第 5 项专门检查。
+#
+# 注意：git 不会因为下面这行就"自动加 BOM"，它只声明这些文件是文本、按 LF 存储。
+#   BOM 必须在保存文件时由编辑器/脚本写入（见 AGENTS.md 坑 4）。
+*.ps1         text eol=lf
+
 # ---- 无需换行转换的二进制 ----
 *.png         binary
 *.jpg         binary
