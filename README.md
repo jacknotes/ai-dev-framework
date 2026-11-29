@@ -1,7 +1,7 @@
 # AI 多智能体协同开发框架 — 使用说明
 
 > **框架名称**：AI-Dev-Framework（AI 多智能体协同开发闭环框架）
-> **版本**：v1.4.1
+> **版本**：v1.5.0
 > **目标**：让 AI 工具自动完成「编程 → 测试 → 部署 → 交付」，极少人工干预，并形成规范文档。
 > **当模板用（一条命令）**：`powershell -ExecutionPolicy Bypass -File tools\new-project.ps1 -Name 项目名 -Stack react-python -Path D:\ai\项目名`
 > **第一次用**：直接看 [`docs/00-快速开始.md`](docs/00-快速开始.md)（5 分钟上手）。
@@ -140,11 +140,23 @@ powershell -ExecutionPolicy Bypass -File tools\verify-framework.ps1 -Fix
 
 ---
 
-## 5. 当前状态（v1.4.1）
+## 5. 当前状态（v1.5.0）
 
 核心能力均已落地：门禁真实退出码判定 + 失败退回重试、五入口必需契约 + 可选性能入口、CI 技术栈自动分流、
 5 套技术栈模板、`tools/new-project.ps1` 一键建项目、`tools/verify-framework.ps1` 自检（144 项，支持 `-Fix`）、
 `deploy/docker` + `deploy/local` 两套隔离环境、框架与模板双 `AGENTS.md`（含对话式开工引导协议）。
+
+**v1.5.0 新增**：
+- **部署回滚**（可选入口 `scripts/rollback.sh`）——此前"自动回滚"只是 `nextAction` 文案，
+  现在部署前打镜像快照、失败时真实恢复并 `--no-build` 重启。**真实 Docker 实测通过**
+  （`GOOD-v1 → 部署 BROKEN-v2 → 回滚 → 容器内容恢复 GOOD-v1`）。
+  已知限制：数据卷不回滚；仅 Docker 部署可用。
+- **区分"部署失败"与"环境未就绪"**——后者不回滚（服务没起来，没有新版本可退），
+  回滚只会掩盖"环境没装好"。
+- **技术栈画像** `docs/stack-profile.md`——编排器读数据决定目录布局，不再硬编码 `frontend/`；
+  修复 jsp-servlet（无前端目录）被指向不存在路径的问题。三级回退，永不硬编码。
+- **项目自包含**——`new-project.ps1` 复制 `pipeline/` 与 `prompts/`，
+  修复"AGENTS.md 说在本项目跑流水线，但项目里没有脚本"的文档与实现冲突。
 
 **v1.4.1 新增**：
 - **性能门禁**（可选入口 `scripts/perf.sh`）——提供则真实判定，不提供则诚实跳过；不破坏五入口可插拔性；
@@ -169,5 +181,5 @@ powershell -ExecutionPolicy Bypass -File tools\verify-framework.ps1 -Fix
 ② 首次验证 Java/.NET/JSP 模板的 `build/test`（本机无对应工具链）；
 ③ 项目首次 `npm install` 后提交 `package-lock.json`；
 ④ 每个项目跑完后回填复用资产；
-⑤ 部署回滚未实现（仅 `nextAction` 文案）；⑥ 契约测试（Schemathesis/Pact）零实现；
-⑦ 性能门禁 3/5 模板未提供 `perf.sh`（诚实跳过）。
+⑤ 契约测试（Schemathesis/Pact）零实现；⑥ 部署回滚仅 Docker 可用且不回滚数据卷；
+⑦ 性能门禁 3/5 模板未提供 `perf.sh`（诚实跳过）；⑧ PR/Release 自动化刻意不做（生产发布闸门须人类审批）。

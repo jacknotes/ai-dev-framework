@@ -43,6 +43,29 @@ PORT=8000 bash scripts/health.sh
 docker compose down -v && docker compose up -d --build
 ```
 
+### 4.1 自动化回滚（推荐，`scripts/rollback.sh`）
+
+上面"销毁重建"能恢复可用状态，但**回不到上一个版本**——它只是重新构建当前代码。
+要真正回退到上一稳定版本，用镜像快照：
+
+```bash
+# 部署【前】：给当前镜像打快照（编排器会自动做这一步）
+bash scripts/rollback.sh snapshot
+
+# 部署失败时：恢复到最近一次快照并重启（不重新构建）
+bash scripts/rollback.sh restore
+
+# 查看可用快照
+bash scripts/rollback.sh list
+```
+
+> **为什么需要快照**：`docker-compose.yml` 只有 `build:` 没有 `image:` 标签，镜像都是 `:latest`。
+> 重建会覆盖同名镜像，旧镜像失去标签引用后无法按名字找回。
+> 快照就是给旧镜像一个可寻址的名字（`pipeline-snapshot-<镜像>:<时间戳>`）。
+>
+> **限制**：只回滚镜像，**不回滚数据卷**。若本次变更含 schema 变更，需前向修复，
+> 不能"回滚镜像 + 不回滚 schema"。默认保留最近 3 份快照。
+
 ## 5. 健康检查与监控指标
 
 | 指标 | 阈值 | 采集方式 |

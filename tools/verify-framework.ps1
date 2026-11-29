@@ -51,10 +51,12 @@ $ErrorActionPreference = 'Continue'
 $FrameworkRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $GateNames = @('lint.sh', 'build.sh', 'test.sh', 'health.sh', 'e2e.sh')
 # 可选入口白名单（docs/04 §2）：允许存在、但缺失不算缺陷。
-# 严格只放行这一个——不要往里加东西，否则五入口契约会被悄悄扩大。
-# perf.sh 之所以是可选：没有压测工具链的栈（如 JSP 遗留系统）不该因此永远红，
-# 那会逼人写假脚本，反而破坏门禁诚实性。
-$OptionalGateNames = @('perf.sh')
+# 严格只放行这两个——不要往里加东西，否则五入口契约会被悄悄扩大。
+# perf.sh 之所以可选：没有压测工具链的栈（如 JSP 遗留系统）不该因此永远红，
+#   那会逼人写假脚本，反而破坏门禁诚实性。
+# rollback.sh 之所以可选：只有用 Docker 部署的项目才有"镜像回滚"语义；
+#   不用 Docker 的栈无法提供它，但缺失时编排器必须明确记录"回滚不可用"。
+$OptionalGateNames = @('perf.sh', 'rollback.sh')
 $results = New-Object System.Collections.ArrayList
 
 function Add-Result {

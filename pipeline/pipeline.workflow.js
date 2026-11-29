@@ -871,7 +871,41 @@ if (TEAM.security) {
 // ---------- 阶段 8：部署 + 部署门禁 ----------
 let deploy = "";
 let healthPassed = null;
+let rollbackState = { available: false, snapshotted: false, executed: false, ok: null, detail: "未进入部署阶段" };
 if (TEAM.deploy) {
+  // —— 部署前快照（v2.4 新增，回滚的前提）——
+  // 为什么必须在这里做：compose 只有 build: 没有 image: 标签，重建会覆盖 :latest，
+  // 旧镜像失去标签引用后无法按名字找回。没有快照就没有可回滚的对象——
+  // 那"自动回滚"就只能是文案，而文案比不承诺更糟（人以为有保护）。
+  // 快照脚本可选：没有 scripts/rollback.sh 时明确记录"回滚不可用"，不假装支持。
+  {
+    const probe = await agent(
+      `你是文件探测执行器。在目录 ${ROOT} 下执行：test -f scripts/rollback.sh && echo EXISTS || echo ABSENT
+只回报 EXISTS 或 ABSENT，不要任何解释。`,
+      Object.assign({ label: "回滚能力探测", phase: "部署" }, optsFor())
+    );
+    rollbackState.available = /EXISTS/.test(String(probe || ""));
+    if (rollbackState.available) {
+      const snap = await agent(
+        `你是部署执行器。在目录 ${ROOT} 下执行一条命令：bash scripts/rollback.sh snapshot
+这是部署【前】的镜像快照，用于部署失败时回滚。
+如实回报该命令的真实退出码，不要重试、不要修改任何脚本。
+回报格式：EXIT=<数字>；随后附上命令输出的最后 5 行。`,
+        Object.assign({ label: "部署前快照", phase: "部署" }, optsFor())
+      );
+      const m = String(snap || "").match(/EXIT=(-?\d+)/);
+      const code = m ? parseInt(m[1], 10) : null;
+      rollbackState.snapshotted = code === 0;
+      rollbackState.detail = code === 0
+        ? "部署前已打镜像快照"
+        : `快照失败（exit=${code === null ? "未知" : code}）——本次部署若失败将无法自动回滚`;
+      log(`[部署] 回滚快照：${rollbackState.detail}`);
+    } else {
+      rollbackState.detail = "未提供 scripts/rollback.sh——回滚不可用（部署失败只能人工处理）";
+      log(`[部署] ${rollbackState.detail}`);
+    }
+  }
+
   phase("部署");
   deploy = await agent(
     `${ROLE.devops}\n\n部署已验证产物到 staging，健康检查，产出 runbook。完成后返回部署状态与 runbook 摘要。`,
@@ -885,11 +919,24 @@ if (TEAM.deploy) {
   if (!h.ok) {
     const envFail = /connection refused|ECONNREFUSED|未就绪|无法连接|Failed to connect/i.test(h.failures.join(" ") + h.summary);
     if (envFail) {
+      // 环境未就绪 ≠ 部署失败：服务根本没起来，没有"新版本"可回滚，
+      // 自动回滚只会掩盖真正的问题（环境没装好）。故不回滚，但必须如实记录能力状态，
+      // 避免 return 里 rollback 字段缺失被误读为"回滚成功"。
+      rollbackState.executed = false;
+      rollbackState.ok = null;
+      rollbackState.detail = "环境未就绪，未部署成功——不执行回滚（无新版本可回退）。需人工执行 deploy/install.ps1";
       return {
         ok: false,
         at: "部署门禁",
         reason: `环境未就绪（${h.summary}，exit=${h.exitCode}）——按 docs/03 §6.3 暂停等人`,
         failures: h.failures,
+        rollback: {
+          available: rollbackState.available,
+          snapshotted: rollbackState.snapshotted,
+          executed: false,
+          ok: null,
+          detail: rollbackState.detail,
+        },
         nextAction: "人工执行 deploy/install.ps1 或检查服务状态后重跑部署门禁",
       };
     }
@@ -909,15 +956,61 @@ ${h.failures.join("\n")}
     h = (await runGates(["scripts/health.sh"], "部署门禁重跑"))[0];
   }
   if (!h.ok) {
+    // —— 部署门禁最终失败：执行真实回滚（v2.4）——
+    // 此前这里只返回 nextAction 文案"自动回滚上一稳定版本"，但没有任何动作。
+    // docs/01 §7、docs/03 §6.3 都承诺了自动回滚，必须真的做。
+    phase("回滚");
+    let rbDetail = "";
+    if (rollbackState.available && rollbackState.snapshotted) {
+      const rb = await agent(
+        `你是回滚执行器。部署健康检查已失败，现在执行回滚。
+在目录 ${ROOT} 下执行：bash scripts/rollback.sh restore
+只做这一件事。如实回报真实退出码。
+
+要求：
+1. 不要修改任何脚本、不要放宽健康检查、不要试图"修好"新版本——回滚就是回到上一稳定版本。
+2. 回报格式：EXIT=<数字>；随后附上命令输出的最后 10 行。`,
+        Object.assign({ label: "执行回滚", phase: "回滚" }, optsFor())
+      );
+      const m = String(rb || "").match(/EXIT=(-?\d+)/);
+      const rbCode = m ? parseInt(m[1], 10) : null;
+      rollbackState.executed = true;
+      rollbackState.ok = rbCode === 0;
+      rbDetail = rollbackState.ok
+        ? "已回滚到上一稳定版本并重启"
+        : `回滚失败（exit=${rbCode === null ? "未知" : rbCode}）——需人工立即介入`;
+      log(`[回滚] ${rbDetail}`);
+    } else {
+      rollbackState.executed = false;
+      rollbackState.ok = false;
+      rbDetail = rollbackState.available
+        ? "无可回滚快照（部署前快照未成功）——需人工处理"
+        : "未提供 scripts/rollback.sh——无自动回滚能力，需人工处理";
+      log(`[回滚] ${rbDetail}`);
+    }
+
+    // 回滚失败比部署失败更严重：现场必须保留，且必须阻止继续自动重试
     return {
       ok: false,
       at: "部署门禁",
-      reason: h.summary,
+      reason: `${h.summary}（exit=${h.exitCode}）；回滚：${rbDetail}`,
       failures: h.failures,
-      nextAction: "自动回滚上一稳定版本，保留现场日志，并通知人类",
+      rollback: {
+        available: rollbackState.available,
+        snapshotted: rollbackState.snapshotted,
+        executed: rollbackState.executed,
+        ok: rollbackState.ok,
+        detail: rbDetail,
+      },
+      nextAction: rollbackState.ok
+        ? "已自动回滚到上一稳定版本。请人工分析本次失败根因，修复后重跑；现场日志已保留"
+        : "回滚未能完成，环境可能处于不一致状态。立即人工介入：检查服务状态、保留现场日志，禁止继续自动重试",
     };
   }
   healthPassed = true;
+  rollbackState.detail = rollbackState.snapshotted
+    ? "部署成功；快照保留，可供后续回滚"
+    : rollbackState.detail;
 } else {
   deploy = "（quickfix 档：跳过 staging 部署）";
   skipped.push("部署+health门禁");
@@ -1081,6 +1174,9 @@ const sessionCount = (() => {
   if (perfState === "passed") n += 1;         // 性能门禁执行器（仅配置了 perf.sh 时）
   if (TEAM.security) n += 1;                  // 安全
   if (TEAM.deploy) n += 2;                    // DevOps + health 门禁
+  if (TEAM.deploy) n += 1;                    // 回滚能力探测（v2.4，仅部署档位）
+  if (rollbackState.snapshotted) n += 1;      // 部署前快照（仅提供了 rollback.sh 时）
+  if (rollbackState.executed) n += 1;         // 执行回滚（仅部署门禁最终失败时）
   n += 1;                                     // 提交状态校验（v2.3）
   if (commitState.autoCommitted) n += 1;      // 自动补提交（仅工作区脏时发生）
   n += 1;                                     // 交付物校验（v2.3 起所有档位都做）
@@ -1122,6 +1218,8 @@ return {
     reviewBasisReliable: commitState.reliable,
   },
   gitDeliver: gitDeliver,
+  // 回滚能力与执行结果（v2.4）：available=是否提供脚本；executed/ok=失败时是否真的回滚了
+  rollback: rollbackState,
   delivery: delivery,
   nextAction:
     teamKey === "quickfix"
