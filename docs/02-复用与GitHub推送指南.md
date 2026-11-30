@@ -6,7 +6,13 @@
 > - **本地首选**：用框架自带的 `tools\new-project.ps1` 一键生成独立新仓库（见 [`docs/00-快速开始.md`](00-快速开始.md) §1）。适合框架还只在本地/内网时。
 > - **GitHub 托管后**：本文 §3 的「模式 A：Template 仓库」「模式 B：Submodule」，适合框架已公开到 GitHub 后，让协作者从网页一键派生。
 >
-> 两者的产物都是**独立于框架的新仓库**，只是触发方式不同；日常"怎么写需求、怎么跑门禁"完全一致。
+> 两者的产物都是**独立于框架的新仓库**，但**资产不等价**，别混用：
+> - `tools\new-project.ps1` 生成的是**完整项目**：模板代码 + `AGENTS.md` + `.github/`（CI）+ `deploy/` + `pipeline/` + `prompts/` + `.githooks/` + `tools/` + `docs/stack-profile.md`。
+> - 模式 A（Use this template）拿到的是**整个框架仓库的副本**，包含全部资产，但里面还带着 `templates/`（5 套模板）——需要你自己 `cp` 一份模板到根、再删掉 `templates/`。
+> - 模式 B（submodule）只有框架资产，**没有项目代码**，还要自己拷模板。
+>
+> 三条路的"日常怎么写需求、怎么跑门禁"确实一致（都靠 `scripts/*.sh` 五入口 + `pipeline/`），
+> 但**起点不同**：只有 `new-project.ps1` 是"开箱即用"，其余两条都要手工补齐。
 
 ---
 
@@ -18,7 +24,7 @@
 |---|---|---|
 | 规范文档（宪法） | `docs/01-开发规范文档.md` | 不改，全局通用 |
 | 11 个角色提示词（9 规范 + 2 隐形） | `prompts/` | 不改（或按团队微调）；对照表见 `docs/04` §4.1 |
-| 编排脚本骨架 | `pipeline/pipeline.workflow.js` | 只改 `meta.name` 和 `args.requirement` |
+| 编排脚本骨架 | `pipeline/pipeline.workflow.js` | **不用改**：`meta` 由 DSH 工具参数提供（脚本内禁止内联），需求在运行时用 `args.requirement` 传入 |
 | 隔离环境模板 | `deploy/docker-compose.yml` | 按项目增删服务 |
 | CI 门禁流水线 | `.github/workflows/ai-dev-pipeline.yml` | 按语言替换构建命令 |
 | 项目目录模板 | `templates/vue-go/`、`templates/react-python/` | 作为新项目起点复制 |
@@ -103,12 +109,20 @@ git clone https://github.com/<用户名>/<新项目>.git
 cd <新项目>
 
 # 复制一个你需要的模板作为起点（如 React+Python）
-cp -r templates/react-python/* .          # 或 vue-go
-rm -rf templates/                          # 可选：不需要其他模板就删掉
+# 注意用 templates/react-python/. 而不是 templates/react-python/* ：
+#   bash 的 * 不匹配隐藏文件，用 /* 会漏掉 .gitignore / .gitattributes / .dockerignore，
+#   而 .gitattributes 正是锁定 *.sh 为 LF 的那个文件——漏了它，新克隆的机器上
+#   全部门禁脚本都会因 CRLF 而报 $'\r': command not found（AGENTS.md 坑 1）。
+cp -r templates/react-python/. .        # 或 vue-go；注意结尾是 /. 不是 /*
+rm -rf templates/                        # 不需要其他模板就删掉
 
 git add . && git commit -m "feat: 基于 React+Python 模板初始化"
 git push
 ```
+
+> **模式 A 拿不到的东西**：`docs/stack-profile.md`（技术栈画像）不会随模板复制，
+> 因为它是 `new-project.ps1` 按实际探测生成的。手工建项目时请自己创建一份，
+> 否则编排器只能退化到"目录探测"来猜代码在哪——详见 [`docs/04`](04-门禁与命令契约.md) §4.3。
 
 ### 模式 B：作为 Git Submodule 引用（适合想让所有项目始终同步框架更新）
 
@@ -163,8 +177,9 @@ cd framework && git pull origin main
 
 | 定制项 | 文件 | 改什么 |
 |---|---|---|
-| 项目名 | `pipeline/pipeline.workflow.js` | `meta.name` |
-| 需求 | 编排调用时 | `args.requirement` |
+| 项目名 | 编排调用时的工具 `meta` 参数 | `meta.name`（**不要写进脚本**：DSH 要求 meta 由工具参数提供，内联会导致加载失败） |
+| 需求 | 编排调用时 | `args.requirement`（运行时传入，无需改文件） |
+| 技术栈目录范围 | `docs/stack-profile.md` | `frontend_dirs` / `backend_dirs` / `default_scope`（改了目录结构必须同步） |
 | 技术栈模板 | 选 `vue-go` 或 `react-python`，或新建 | 复制对应模板 |
 | CI 构建命令 | `.github/workflows/ai-dev-pipeline.yml` | 换成实际语言的 lint/test/build |
 | 隔离服务 | `deploy/docker-compose.yml` | 按项目增删 db/mq/redis 等 |
