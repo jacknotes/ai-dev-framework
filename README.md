@@ -2,7 +2,7 @@
 
 > **框架名称**：AI-Dev-Framework（AI 多智能体协同开发闭环框架）
 <!-- AUTO-SYNC:BEGIN version -->
-> **版本**：v1.5.1 ← 自动同步自最新 git tag（`tools/sync-docs.ps1` 生成，勿手改）
+> **版本**：v1.5.2 ← 自动同步自最新 git tag（`tools/sync-docs.ps1` 生成，勿手改）
 <!-- AUTO-SYNC:END version -->
 > **目标**：让 AI 工具自动完成「编程 → 测试 → 部署 → 交付」，极少人工干预，并形成规范文档。
 > **当模板用（一条命令）**：`powershell -ExecutionPolicy Bypass -File tools\new-project.ps1 -Name 项目名 -Stack react-python -Path D:\ai\项目名`
@@ -140,7 +140,7 @@ powershell -ExecutionPolicy Bypass -File tools\new-project.ps1 -Name 我的项�
 ## 4. 框架自检
 
 ```powershell
-# 全量自检（165 项：语法 + 契约完整性 + 编码 + BOM + 换行符 + 吞码）
+# 全量自检（176 项：语法 + 契约完整性 + 编码 + BOM + 换行符 + 吞码）
 # 用启动器跑：它会先自动修所有 .ps1 的 BOM，再执行自检
 powershell -ExecutionPolicy Bypass -File tools\run.ps1 verify
 
@@ -216,11 +216,11 @@ powershell -ExecutionPolicy Bypass -File tools\sync-docs.ps1 -Fix
 ---
 
 <!-- AUTO-SYNC:BEGIN status -->
-## 5. 当前状态（v1.5.1）
+## 5. 当前状态（v1.5.2）
 <!-- AUTO-SYNC:END status -->
 
 核心能力均已落地：门禁真实退出码判定 + 失败退回重试、五入口必需契约 + 可选性能入口、CI 技术栈自动分流、
-5 套技术栈模板、`tools/new-project.ps1` 一键建项目、`tools/verify-framework.ps1` 自检（174 项）+ `tools/run.ps1` BOM 自愈启动器、
+5 套技术栈模板、`tools/new-project.ps1` 一键建项目、`tools/verify-framework.ps1` 自检（176 项）+ `tools/run.ps1` BOM 自愈启动器、
 `deploy/docker` + `deploy/local` 两套隔离环境、框架与模板双 `AGENTS.md`（含对话式开工引导协议）、
 `tools/sync-docs.ps1` 文档同步门禁（版本号唯一事实源为 git tag，见 §5）。
 
