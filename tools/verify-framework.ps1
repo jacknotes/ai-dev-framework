@@ -199,6 +199,39 @@ if (Test-Path $gaPath) {
     Add-Result '换行符' '.gitattributes 锁定 *.sh eol=lf' $ok $(if ($ok) { '' } else { '缺少 *.sh 的 LF 锁定规则' })
 }
 
+# 可执行权限位：.sh 在 git 里必须是 100755。
+# 为什么必须查：docs/04 §7 的验收清单要求"5 个必需入口齐全且可执行"，
+#   但所有调用方（CI / 编排器 / verify.ps1）都用 `bash scripts/x.sh`，
+#   权限位错了也照样能跑 —— 于是"不可执行"这个缺陷可以无声地活很久，
+#   直到有人在 Linux/macOS 上直接 `./scripts/lint.sh` 才炸（Permission denied）。
+#   自检不查它，就等于那条验收项是摆设。
+# 判定方式：读 git index 里的 mode（唯一事实源），而不是文件系统权限
+#   （Windows 上文件系统没有 POSIX 执行位，查文件属性永远是错的）。
+if (Get-Command git -ErrorAction SilentlyContinue) {
+    $lsOut = & git -C $FrameworkRoot ls-files -s -- 'templates/*/scripts/*.sh' 2>$null
+    $nonExec = @()
+    $modeChecked = 0
+    foreach ($line in @($lsOut)) {
+        if (-not $line) { continue }
+        $parts = $line -split '\s+'
+        if ($parts.Count -lt 4) { continue }
+        $modeChecked++
+        if ($parts[0] -ne '100755') { $nonExec += $parts[3] }
+    }
+    if ($modeChecked -eq 0) {
+        Add-Result '权限位' '模板 scripts/*.sh 可执行位' $false 'git index 中未找到任何模板脚本（仓库未初始化或路径不对）'
+    } elseif ($nonExec.Count -gt 0) {
+        Add-Result '权限位' '模板 scripts/*.sh 可执行位' $false (
+            "$($nonExec.Count)/$modeChecked 个脚本不是 100755：" + (($nonExec | Select-Object -First 5) -join ', ') +
+            "$(if ($nonExec.Count -gt 5) { ' …' } else { '' })；修复：git update-index --chmod=+x <文件>"
+        )
+    } else {
+        Add-Result '权限位' '模板 scripts/*.sh 可执行位' $true "$modeChecked 个脚本均为 100755"
+    }
+} else {
+    Add-Result '权限位' '模板 scripts/*.sh 可执行位' $false '未找到 git，无法读取 index 中的权限位'
+}
+
 # ---------- 5. UTF-8 合法性 ----------
 Write-Host "`n==> [4/8] UTF-8 编码合法性" -ForegroundColor Cyan
 $textExts = @('.sh', '.md', '.ps1', '.js', '.yml', '.yaml', '.json', '.py', '.go', '.java', '.cs', '.ts', '.tsx', '.vue', '.xml', '.jsp')
@@ -382,6 +415,54 @@ if ($SkipSyntax) {
             $code = $LASTEXITCODE
             Add-Result '语法' $rel ($code -eq 0) $(if ($code -ne 0) { ($out | Out-String).Trim() } else { '' })
         }
+    }
+}
+
+# 编排器脚本（pipeline/pipeline.workflow.js）的静态检查。
+# 为什么必须查：它是 70KB、决定所有门禁判定的核心资产，但它是 .js 不是 .sh，
+#   上面所有检查（LF/BOM/吞码/bash -n）都覆盖不到它。在补上这项之前，
+#   这个仓库最重要的文件是零自动化检查的。
+$pipeJs = Join-Path $FrameworkRoot 'pipeline\pipeline.workflow.js'
+if (-not (Test-Path $pipeJs)) {
+    Add-Result '语法' 'pipeline/pipeline.workflow.js 存在' $false '缺失：编排器脚本不存在'
+} else {
+    $jsText = [System.IO.File]::ReadAllText($pipeJs, [System.Text.Encoding]::UTF8)
+    # (a) meta 不能写在脚本里：DSH 要求 meta 由工具参数提供，写进脚本会加载失败
+    $hasMetaExport = ($jsText -match '(?m)^\s*(export\s+const\s+meta|const\s+meta\s*=)')
+    Add-Result '语法' 'pipeline.workflow.js 未内联 meta' (-not $hasMetaExport) $(if ($hasMetaExport) {
+        '脚本内出现 meta 定义：DSH 要求 meta 由工具参数提供，内联会导致加载失败'
+    } else { '' })
+
+    # (b) 禁止裸 || true 吞码（与 .sh 同一铁律；这里只拦"整条命令"的写法）
+    $jsSwallow = @()
+    $jsLines = $jsText -split "`n"
+    for ($i = 0; $i -lt $jsLines.Count; $i++) {
+        $l = $jsLines[$i]
+        if ($l -match '^\s*//') { continue }
+        if ($l -match '`[^`]*\|\|\s*true[^`]*`') { $jsSwallow += "L$($i+1): $($l.Trim())" }
+    }
+    Add-Result '语法' 'pipeline.workflow.js 无裸 || true' ($jsSwallow.Count -eq 0) $(if ($jsSwallow.Count -gt 0) { $jsSwallow -join ' | ' } else { '' })
+
+    # (c) 用 node 做真实语法检查。
+    # 注意：不能用 `node --check` 直接查原文件——DSH workflow 脚本的正文是
+    #   【函数体】，允许顶层 `return { ... }`，而模块顶层 return 是非法语法。
+    #   直接查会把一个正确的脚本判成语法错误（实测）。所以包一层 async 函数
+    #   再查，既保留真实语法校验，又不误报顶层 return。
+    $node = Get-Command node -ErrorAction SilentlyContinue
+    if ($node) {
+        $tmp = [System.IO.Path]::GetTempFileName() + '.mjs'
+        try {
+            $wrapped = "async function __dshCheck__() {`n" + $jsText + "`n}`n"
+            [System.IO.File]::WriteAllText($tmp, $wrapped, (New-Object System.Text.UTF8Encoding($false)))
+            $nodeOut = & node --check $tmp 2>&1
+            $nodeCode = $LASTEXITCODE
+            Add-Result '语法' 'pipeline.workflow.js node --check' ($nodeCode -eq 0) $(if ($nodeCode -ne 0) { ($nodeOut | Out-String).Trim() } else { '' })
+        } finally {
+            if (Test-Path $tmp) { Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
+        }
+    } else {
+        Write-Host "    !! 未找到 node，跳过 pipeline.workflow.js 语法检查" -ForegroundColor Yellow
+        Add-Result '语法' 'pipeline.workflow.js node --check' $false '未找到 node，无法做语法检查'
     }
 }
 

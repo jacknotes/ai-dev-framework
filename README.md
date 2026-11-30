@@ -99,7 +99,8 @@ ai-dev-framework/
     ├── ISSUE_TEMPLATE/task.md         # Issue 模板（含可测验收标准）
     ├── pull_request_template.md       # PR 模板（含契约一致性自检）
     └── workflows/
-        └── ai-dev-pipeline.yml        # 交付物10：CI/CD 自动门禁（按技术栈分流）
+        ├── ai-dev-pipeline.yml        # 交付物10：CI/CD 自动门禁（按技术栈分流）
+        └── framework-selfcheck.yml    # 框架自身自检（跑 tools/verify-framework.ps1）
 ```
 
 > 每个模板都自带 `scripts/{lint,build,test,health,e2e}.sh` **五入口必需契约**，
