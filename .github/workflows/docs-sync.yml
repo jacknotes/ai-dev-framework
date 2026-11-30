@@ -35,7 +35,7 @@ jobs:
     name: 文档与最新 tag 一致
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           # 必须取全量 tag：默认的浅克隆没有 tag，
           # 版本判定会退化成"无 tag → 跳过"，等于门禁静默失效。

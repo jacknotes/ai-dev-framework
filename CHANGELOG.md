@@ -6,7 +6,37 @@
 
 ## [Unreleased]
 
-（暂无未发布变更）
+> 未提交变更集：v1.6.1 容器与 CI 加固 + v2.6 流水线 token 优化。
+> 本节按"先 tag 后同步"流程发版时并入正式版本条目。
+
+### Added
+
+- **容器降权加固**：5 套模板 `Dockerfile.gates` 新增 uid 10001 的 `gate` 用户并以 `USER gate`
+  运行门禁，缓存卷同步改挂 `/home/gate/...`（compose `user: "10001:10001"`）；
+  前端 nginx 改非 root 监听 8080（compose 映射 `127.0.0.1:13000:8080`），
+  并补 `read_only` 根文件系统、tmpfs 最小可写、`no-new-privileges`；
+  zap 容器统一 `user: "1000:1000"`。
+- **GitHub Actions 供应链加固**：3 个 workflow 的第三方 action 全部由 `@v4` 改为
+  40 位 commit SHA 钉版，配套新增 `.github/dependabot.yml`（weekly，github-actions 生态）。
+- **自检新增「AGENTS.md 注入体积」门禁**（verify-framework.ps1 §6.5，上限 170 行），
+  框架 AGENTS.md 由 285 行瘦身至 132 行，瘦出的维护知识落在 `docs/05-维护知识手册.md`。
+- **自检吞码检测收紧**：`\|\|\s*true\s*(#.*)?$` 拦截行尾 `|| true`，
+  5 套 `rollback.sh` 的 `docker rmi ... || true` 改为 if/else 显式记录失败。
+
+### Fixed
+
+- **e2e 门禁交叉校验与重跑路径**：`runE2EGate` 返回结构化对象并附带 `specCount` 探测，
+  编排器用确定性规则覆盖执行器声明（0 用例强制 skipped、>0 不接受 skipped）；
+  修复重跑路径误用旧数组 API（`retry[0]`）导致 TypeError 的问题——改回对象用法。
+- **java-spring / dotnet 前端 compose healthcheck 端口未随 nginx 8080 迁移**：
+  仍探测 80 端口会令 `up --wait` 挂死，已对齐为 `http://127.0.0.1:8080/`（java-spring）
+  与 `http://127.0.0.1:8080/healthz`（dotnet，与镜像内置 HEALTHCHECK 一致）。
+
+### Changed — 流水线 token 优化（v2.6）
+
+- 预检 4 会话合并为 1（栈画像 + git 基线 + perf/rollback 探测），省约 36K 固定注入/run；
+  架构摘要截断 1200 字符、评审员看 `git diff` 而非收全文、所有返回值带字数预算；
+  修复预算 15 次工具调用 + 禁止环境自举（e2e 事故教训制度化）。
 
 ## [1.6.0] - 2026-11-30
 

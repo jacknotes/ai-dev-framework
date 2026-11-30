@@ -8,6 +8,11 @@
 .idea/
 *.swp
 
+# 环境变量与秘密（框架仓库自身不放 .env；模板另有各自的 .gitignore）
+.env
+.env.*
+!.env.example
+
 # 本地沙箱与临时产物（由 sandbox/ 与本地闭环环境生成）
 sandbox/
 .local-env/

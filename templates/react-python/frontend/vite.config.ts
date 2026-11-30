@@ -5,7 +5,9 @@ import react from '@vitejs/plugin-react'
 export default defineConfig({
   plugins: [react()],
   server: {
-    host: '0.0.0.0',
+    // 只绑回环地址：与仓库约定一致（服务端口不对局域网暴露，隔离防的是生产与局域网）。
+    // 容器内前端走 nginx 发布（compose），本机调试走 vite dev server，二者都不需要 0.0.0.0。
+    host: '127.0.0.1',
     port: 3000,
     proxy: {
       '/api': {

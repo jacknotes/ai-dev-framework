@@ -5,7 +5,8 @@ import vue from '@vitejs/plugin-vue'
 export default defineConfig({
   plugins: [vue()],
   server: {
-    host: '0.0.0.0',
+    // 只绑回环地址：与仓库约定一致（服务端口不对局域网暴露）。
+    host: '127.0.0.1',
     port: 3000,
     proxy: {
       '/api': {

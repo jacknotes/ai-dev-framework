@@ -31,10 +31,10 @@ permissions:
 
 jobs:
   verify-framework:
-    name: 框架自检（176+ 项契约检查）
+    name: 框架自检（190 项契约检查）
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           # 必须取全量 tag：自检第 8 项以最新 tag 为事实源
           fetch-depth: 0
@@ -44,7 +44,7 @@ jobs:
       #   若某天镜像移除，再改为安装 microsoft 的官方 deb 包。
 
       - name: 安装 Node 20（自检用它做 pipeline.workflow.js 语法检查）
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
 

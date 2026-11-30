@@ -2,8 +2,13 @@
 # java-spring 模板 — 门禁执行器镜像（gates 服务专用，见 deploy/docker-compose.yml）
 #
 # 作用：五道门禁全部在本容器内执行，与 CI 口径一致（框架 deploy/docker/verify.ps1）。
-# 工具链：Maven 3.9 + Temurin 21 + Node 20（NodeSource；Ubuntu jammy 仓库的
-#         nodejs 12 跑不动 Vite 5，必须显式装 20.x）。
+# 工具链：Maven 3.9 + Temurin 21 + Node 20（官方 tar.xz + SHA256 校验后解包；
+#         Ubuntu jammy 仓库的 nodejs 12 跑不动 Vite 5，必须显式装 20.x）。
+#
+# 安全说明（v1.6.1）：旧版用 `curl setup_20.x | bash -` 装 NodeSource 源——
+#   构建期 pipe-to-bash 是供应链风险（脚本内容随上游漂移）。改为：
+#   从 nodejs.org 官方分发下载固定版本的 tar.xz，用官方 SHASUMS256.txt
+#   校验 SHA256 后再解包——内容完整性由哈希保证，不再执行任何远端脚本。
 #
 # 关键约束（与 react-python 同范式，踩坑沉淀）：
 #   1. 沙箱网络 internal（无外网）：前端依赖、Maven 依赖都必须构建期烘焙，
@@ -19,15 +24,34 @@ FROM maven:3.9-eclipse-temurin-21
 
 ENV DEBIAN_FRONTEND=noninteractive
 
+# ---- 非 root 运行用户（v1.6.1 加固）----
+# 缓存卷挂 /home/gate 下（构建期 chown，命名卷继承挂载点属主）。
+RUN groupadd -g 10001 gate \
+ && useradd -m -u 10001 -g gate -s /usr/sbin/nologin gate \
+ && mkdir -p /home/gate/.npm /home/gate/.m2/repository \
+ && chown -R gate:gate /home/gate
+
+# ---- Node 20：官方 tar.xz + SHA256 校验后解包（不用 pipe-to-bash 安装脚本）----
+# 版本与校验和写死：升级时改 NODE_VERSION 并同步更新 NODE_SHA256
+# （取自 https://nodejs.org/dist/<版本>/SHASUMS256.txt 的 linux-x64.tar.xz 行）。
+ENV NODE_VERSION=20.19.5 \
+    NODE_SHA256=4eba5fbe1fb10753bc06e42f001a91c5cec16798b7764a3e9257adc59af47fe1
 RUN apt-get update \
- && apt-get install -y --no-install-recommends curl ca-certificates gnupg \
- && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
- && apt-get install -y --no-install-recommends nodejs \
+ && apt-get install -y --no-install-recommends curl ca-certificates xz-utils \
+ && curl -fsSLo /tmp/node.tar.xz "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
+ && echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - \
+ && mkdir -p /opt/node \
+ && tar -xJf /tmp/node.tar.xz --strip-components=1 -C /opt/node \
+ && rm -f /tmp/node.tar.xz \
+ && ln -sf /opt/node/bin/node /usr/local/bin/node \
+ && ln -sf /opt/node/bin/npm /usr/local/bin/npm \
+ && ln -sf /opt/node/bin/npx /usr/local/bin/npx \
  && rm -rf /var/lib/apt/lists/*
+ENV PATH="/opt/node/bin:${PATH}"
 
 # ---- 构建期烘焙 Maven 依赖（含插件运行时依赖）----
 # 先拷 pom.xml 单独跑 go-offline，利用层缓存；烘焙完搬到 /opt/maven-repo，
-# 因为运行期 /root/.m2/repository 会被命名卷遮蔽。
+# 因为运行期 /home/gate/.m2/repository 会被命名卷遮蔽。
 COPY backend/pom.xml /tmp/backend-src/pom.xml
 RUN cd /tmp/backend-src \
  && mvn -q -B dependency:go-offline dependency:resolve-plugins \
@@ -51,6 +75,7 @@ ENV PATH="/opt/frontend-deps/node_modules/.bin:${PATH}"
 WORKDIR /workspace
 
 # ---- entrypoint：播种前端依赖 + Maven 仓库到各自命名卷 ----
+# 播种目标 /home/gate/...（非 root 运行，/root 下不可写）；脚本本身归 root（不可被篡改），gate 只执行。
 RUN printf '%s\n' \
     '#!/usr/bin/env bash' \
     'set -euo pipefail' \
@@ -63,7 +88,7 @@ RUN printf '%s\n' \
     '  touch "$MK"' \
     '  echo "[gates] 依赖播种完成"' \
     'fi' \
-    'MV=/root/.m2/repository' \
+    'MV=/home/gate/.m2/repository' \
     'MVK=$MV/.seed-complete' \
     'if [ -d "$MV" ] && [ ! -f "$MVK" ] && [ -d /opt/maven-repo ]; then' \
     '  echo "[gates] 首次播种 Maven 仓库..."' \
@@ -75,6 +100,8 @@ RUN printf '%s\n' \
     'exec "$@"' \
     > /usr/local/bin/gates-entrypoint.sh \
  && chmod +x /usr/local/bin/gates-entrypoint.sh
+
+USER gate
 
 ENTRYPOINT ["/usr/local/bin/gates-entrypoint.sh"]
 CMD ["sleep", "infinity"]

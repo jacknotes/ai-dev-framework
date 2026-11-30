@@ -35,7 +35,10 @@ services:
     working_dir: /app
     volumes:
       - ../frontend:/app
-    command: sh -c "npm install && npm run dev -- --host 0.0.0.0"
+      # v1.6.1 修复设计遗留矛盾：read_only 根文件系统下 npm install 无法写 node_modules，
+      # 原配置必然启动失败。node_modules 单独挂命名卷提供可写层（与模板 gates 同范式）。
+      - frontend-node-modules:/app/node_modules
+    command: sh -c "npm install && npm run dev -- --host 0.0.0.0 --port 3000"
     networks: [sandbox]
     ports:
       - "127.0.0.1:13000:3000"   # 本机浏览器直接打开 http://127.0.0.1:13000
@@ -74,7 +77,10 @@ services:
     environment:
       - ENV=staging
       - DB_HOST=db
-      - DB_PASSWORD=${TEST_DB_PASSWORD:-test_only_password}   # 仅测试凭证
+      # 测试凭证：默认占位值 test_only_password 仅在"端口只绑 127.0.0.1 + tmpfs 不落盘"
+      # 的前提下可接受——两者是同一道防线，若把 DB 端口改绑 0.0.0.0，必须同步设置
+      # TEST_DB_PASSWORD 环境变量覆盖默认值（见下方 db 服务的同款注释）。
+      - DB_PASSWORD=${TEST_DB_PASSWORD:-test_only_password}
       - PAYMENT_API_BASE=http://mock-server:8080             # 外部依赖指向 Mock
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
@@ -91,6 +97,9 @@ services:
     environment:
       - POSTGRES_DB=sandbox_test
       - POSTGRES_USER=test_user
+      # 测试凭证：默认占位值 test_only_password 的安全性完全依赖上面的
+      # "127.0.0.1:15432" 回环绑定 + tmpfs 不落盘。若改绑 0.0.0.0 或局域网可达，
+      # 必须先用环境变量覆盖：export TEST_DB_PASSWORD=<强口令> 再 docker compose up。
       - POSTGRES_PASSWORD=${TEST_DB_PASSWORD:-test_only_password}
     tmpfs: [/var/lib/postgresql/data]   # 数据存内存，重启即清空，不落盘
     deploy:
@@ -131,6 +140,8 @@ services:
           cpus: "2.0"
           memory: 2G
     security_opt: [no-new-privileges:true]
+    # v1.6.1 降权：pwuser(uid 1000) 是官方 playwright 镜像自带的非 root 用户
+    user: "1000:1000"
 
   # ---------- 安全扫描器（可选，按需启动） ----------
   zap:
@@ -140,8 +151,14 @@ services:
       - "127.0.0.1:18090:8090"   # 本机可打开 ZAP UI 查看扫描进度
     command: zap.sh -daemon -host 0.0.0.0 -port 8090
     depends_on: [frontend, backend]
+    # v1.6.1 降权：zap(uid 1000) 是官方镜像自带的非 root 用户
+    user: "1000:1000"
     deploy:
       resources:
         limits:
           cpus: "1.0"
           memory: 1G
+
+volumes:
+  # 前端 dev server 的依赖目录（read_only 根文件系统下 npm install 的可写层）
+  frontend-node-modules:

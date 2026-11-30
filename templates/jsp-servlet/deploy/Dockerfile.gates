@@ -19,6 +19,13 @@ FROM maven:3.9-eclipse-temurin-17
 
 ENV DEBIAN_FRONTEND=noninteractive
 
+# ---- 非 root 运行用户（v1.6.1 加固）----
+# Maven 缓存卷挂 /home/gate 下（构建期 chown，命名卷继承挂载点属主）。
+RUN groupadd -g 10001 gate \
+ && useradd -m -u 10001 -g gate -s /usr/sbin/nologin gate \
+ && mkdir -p /home/gate/.m2/repository \
+ && chown -R gate:gate /home/gate
+
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ca-certificates \
  && rm -rf /var/lib/apt/lists/*
@@ -34,10 +41,11 @@ RUN cd /tmp/backend-src \
 WORKDIR /workspace
 
 # ---- entrypoint：播种 Maven 仓库到命名卷 ----
+# 播种目标 /home/gate/...（非 root 运行，/root 下不可写）；脚本本身归 root（不可被篡改），gate 只执行。
 RUN printf '%s\n' \
     '#!/usr/bin/env bash' \
     'set -euo pipefail' \
-    'MV=/root/.m2/repository' \
+    'MV=/home/gate/.m2/repository' \
     'MVK=$MV/.seed-complete' \
     'if [ -d "$MV" ] && [ ! -f "$MVK" ] && [ -d /opt/maven-repo ]; then' \
     '  echo "[gates] 首次播种 Maven 仓库..."' \
@@ -49,6 +57,8 @@ RUN printf '%s\n' \
     'exec "$@"' \
     > /usr/local/bin/gates-entrypoint.sh \
  && chmod +x /usr/local/bin/gates-entrypoint.sh
+
+USER gate
 
 ENTRYPOINT ["/usr/local/bin/gates-entrypoint.sh"]
 CMD ["sleep", "infinity"]

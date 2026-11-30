@@ -20,4 +20,5 @@ services:
 
   frontend:
     ports:
-      - "127.0.0.1:13000:80"
+      # 容器内 nginx 以非 root 运行监听 8080（见 frontend/Dockerfile），宿主端口不变
+      - "127.0.0.1:13000:8080"

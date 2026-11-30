@@ -79,7 +79,7 @@ services:
   # ---------- 门禁执行器（可选，profile: gates）----------
   # Maven 3.9 + Temurin 17 工具链，五道门禁全部在容器内执行（与 CI 口径一致）。
   # 本模板无前端（页面与接口同容器），故无 node_modules 播种卷。
-  # Maven 依赖烘焙进镜像，/root/.m2 另挂缓存卷。不发布任何端口。
+  # Maven 依赖烘焙进镜像，/home/gate/.m2 另挂缓存卷。不发布任何端口。
   gates:
     build:
       context: ..
@@ -89,7 +89,9 @@ services:
     working_dir: /workspace
     volumes:
       - ../:/workspace
-      - maven-cache:/root/.m2/repository
+      - maven-cache:/home/gate/.m2/repository
+    # v1.6.1 降权：门禁执行器不再以 root 跑（uid 见 Dockerfile.gates 的 gate 用户）
+    user: "10001:10001"
     security_opt: [no-new-privileges:true]
     deploy:
       resources:

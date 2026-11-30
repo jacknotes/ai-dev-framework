@@ -1,0 +1,13 @@
+# Dependabot：GitHub Actions 钉版（commit SHA）不会自动升级，
+# 由 Dependabot 定期提 PR 提醒跟进新版本——升级动作是显式的、可审计的，
+# 与"安全扫描器自身不可信"的供应链风险防线互补。
+# 注意：actions 钉的是 SHA（见 workflows 内 # v4 等注释），Dependabot 会同时更新 SHA 与注释。
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "dependencies"
+      - "ci"

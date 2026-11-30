@@ -3,7 +3,9 @@
   JSP + Servlet 示例工程 — Maven 构建描述
   技术栈：Java 17 + Servlet 6 / JSP 3.1（Jakarta EE 命名空间 jakarta.servlet.*）
   打包方式：war（部署到 Tomcat 10.1，作为 ROOT 上下文）
-  说明：本文件不含 checkstyle 插件——scripts/lint.sh 会检测其缺失并退化为编译检查。
+  说明：已配置 maven-checkstyle-plugin（sun-checks 或自定义规则集），
+        scripts/lint.sh 检测到它后执行 mvn checkstyle:check 做真实静态检查
+        （此前未配置时 lint 退化为编译检查，属已修复的技术债）。
 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
@@ -105,6 +107,21 @@
                 <configuration>
                     <release>${maven.compiler.release}</release>
                     <encoding>UTF-8</encoding>
+                </configuration>
+            </plugin>
+
+            <!-- 静态检查：scripts/lint.sh 检测到本插件后执行 mvn checkstyle:check -->
+            <!-- 规则集用内置的 sun_checks.xml（Sun 官方规范），无需自备规则文件；     -->
+            <!-- failOnViolation 打开：违规即构建失败，门禁由真实退出码判定（铁律 1）。 -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-checkstyle-plugin</artifactId>
+                <version>3.4.0</version>
+                <configuration>
+                    <configLocation>sun_checks.xml</configLocation>
+                    <consoleOutput>true</consoleOutput>
+                    <failOnViolation>true</failOnViolation>
+                    <includeTestSourceDirectory>true</includeTestSourceDirectory>
                 </configuration>
             </plugin>
         </plugins>

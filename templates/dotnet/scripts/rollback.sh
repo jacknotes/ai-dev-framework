@@ -85,8 +85,11 @@ prune_snapshots() {
       [ -z "$t" ] && continue
       n=$((n + 1))
       if [ "$n" -gt "$KEEP_SNAPSHOTS" ]; then
-        docker rmi "${SNAP_PREFIX}-${img}:${t}" >/dev/null 2>&1 || true
-        log "  清理旧快照 ${SNAP_PREFIX}-${img}:${t}"
+        if docker rmi "${SNAP_PREFIX}-${img}:${t}" >/dev/null 2>&1; then
+          log "  清理旧快照 ${SNAP_PREFIX}-${img}:${t}"
+        else
+          log "  清理旧快照失败（镜像可能已被删除），继续处理后续快照"
+        fi
       fi
     done <<< "$tags"
   done

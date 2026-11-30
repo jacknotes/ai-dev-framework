@@ -59,13 +59,19 @@ services:
       backend:
         condition: service_healthy
     security_opt: [no-new-privileges:true]
+    # v1.6.1 加固：只读根文件系统（nginx 非 root 运行，pid/error 写 /tmp）
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+      - /var/cache/nginx:rw,noexec,nosuid,size=32m
+      - /var/run:rw,noexec,nosuid,size=8m
     deploy:
       resources:
         limits: { cpus: "0.5", memory: 256M }
     healthcheck:
-      # 必须用 127.0.0.1 而不是 localhost：容器内 localhost 解析为 IPv6 ::1，
-      # 而 nginx 只监听 IPv4 0.0.0.0:80，用 localhost 会得到假失败（实测踩过）。
-      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
+      # 必须用 127.0.0.1 而不是 localhost：容器内 localhost 解析为 IPv6 ::1。
+      # 端口 8080：v1.6.1 起 nginx 以非 root 用户运行（见 frontend/Dockerfile）
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -91,11 +97,13 @@ services:
     volumes:
       - ../:/work
       - frontend-node-modules:/work/frontend/node_modules
-      - npm-cache:/root/.npm
-      - pip-cache:/root/.cache/pip
+      - npm-cache:/home/gate/.npm
+      - pip-cache:/home/gate/.cache/pip
     environment:
       - PYTHONDONTWRITEBYTECODE=1
       - npm_config_verify_deps_before_run=false
+    # v1.6.1 降权：门禁执行器不再以 root 跑（uid 见 Dockerfile.gates 的 gate 用户）
+    user: "10001:10001"
     command: ["sleep", "infinity"]
 
   # ---------- 测试执行器（Playwright，可选，profile: e2e）----------
@@ -121,6 +129,8 @@ services:
       frontend:
         condition: service_healthy
     security_opt: [no-new-privileges:true]
+    # v1.6.1 降权：pwuser(uid 1000) 是官方 playwright 镜像自带的非 root 用户（见 Dockerfile.e2e）
+    user: "1000:1000"
     command: ["sleep", "infinity"]
 
 volumes:

@@ -13,7 +13,7 @@
 | 构建 | Maven（`war` 打包） | 3.9 | 与 `maven:3.9-eclipse-temurin-17` 镜像一致；`war` 是 Servlet 容器的标准交付形态 |
 | 容器 | Tomcat | 10.1（`tomcat:10.1-jdk17-temurin`） | Jakarta EE 9+ 命名空间，是 Servlet 6 的最小可用版本 |
 | 测试 | JUnit 5 + Mockito | 5.10 / 5.11 | 领域层纯 POJO 单测，不需要启动容器 |
-| 静态检查 | Maven Checkstyle Plugin（可选） | 3.3+ | 模板未预置规则集，`lint.sh` 会自动退化，见 §7 |
+| 静态检查 | Maven Checkstyle Plugin | 3.4.0 | pom 已预置（sun_checks 规则集），`lint.sh` 执行 `checkstyle:check` |
 | 部署 | Docker 多阶段 + Compose | — | 构建与运行分离，运行镜像不含 Maven 与源码 |
 | 序列化 | 手写 JSON（`StringBuilder` + 转义） | — | 示例规模下不引入 Jackson/Gson，减少依赖面；真实项目应换成 Jackson |
 
@@ -180,7 +180,7 @@ CREATE TABLE greeting (
 
 | 项目 | 现状 | 说明 |
 |---|---|---|
-| Lint | `lint.sh` 优先调 `checkstyle:check`；pom 未配置规则集时该目标会失败 → 脚本自动退化为 `mvn compile` 并**打印中文说明** | 不为了凑门禁强塞一套风格规则；规则集应由团队按现有代码基线单独制定 |
+| Lint | `lint.sh` 调 `checkstyle:check`（pom 预置 sun_checks 规则集，违规即非 0 退出）；若项目移除了插件则退化为 `mvn compile` 并**打印中文说明** | 门禁由真实退出码判定；规则集可按团队基线替换 `configLocation` |
 | 覆盖率 | 未接入 JaCoCo | 引入覆盖率会要求拆分纯逻辑，属于重构，需单独立项 |
 | E2E | `e2e.sh` 为占位，恒 exit 0 | 真正的浏览器级 E2E 需要 Playwright + 容器网络，超出最小模板范围 |
 | 静态资源 | 无构建期压缩/指纹 | JSP 项目通常由容器直接服务静态资源 |

@@ -19,7 +19,13 @@
 
 FROM golang:1.22-alpine
 
-RUN apk add --no-cache bash curl ca-certificates nodejs npm
+RUN apk add --no-cache bash curl ca-certificates nodejs npm \
+ # ---- 非 root 运行用户（v1.6.1 加固）----
+ # 缓存卷挂 /home/gate 下（构建期 chown，命名卷继承挂载点属主）。
+ && addgroup -g 10001 gate \
+ && adduser -D -u 10001 -G gate -s /sbin/nologin gate \
+ && mkdir -p /home/gate/.npm \
+ && chown -R gate:gate /home/gate
 
 # ---- 构建期预装前端依赖，落到 /opt/frontend-deps ----
 WORKDIR /opt/frontend-deps
@@ -31,6 +37,8 @@ RUN npm ci --no-audit --no-fund
 ENV PATH="/opt/frontend-deps/node_modules/.bin:/usr/local/go/bin:${PATH}"
 
 WORKDIR /workspace
+
+USER gate
 
 # ---- entrypoint：命名卷首次挂载（空）时一次性播种前端依赖 ----
 RUN printf '%s\n' \

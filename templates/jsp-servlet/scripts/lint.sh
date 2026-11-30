@@ -47,7 +47,8 @@ if ! command -v mvn >/dev/null 2>&1; then
 fi
 
 # ---------- 判断是否配置了 checkstyle 插件 ----------
-# 只做文本层面的存在性判断：模板刻意不预置规则集，避免给遗留项目强加一套风格规范。
+# v1.6.1 起模板 pom.xml 已预置 maven-checkstyle-plugin（sun_checks 规则集），
+# 默认状态即执行真实风格检查；只有项目刻意移除插件时才退化为编译检查。
 if grep -q 'maven-checkstyle-plugin' "${POM_FILE}"; then
     log_info "检测到 maven-checkstyle-plugin，执行风格检查：mvn -q -B checkstyle:check"
     if ( cd "${BACKEND_DIR}" && mvn -q -B checkstyle:check ); then

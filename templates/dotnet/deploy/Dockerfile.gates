@@ -16,12 +16,19 @@ FROM mcr.microsoft.com/dotnet/sdk:8.0
 
 ENV DEBIAN_FRONTEND=noninteractive
 
+# ---- 非 root 运行用户（v1.6.1 加固）----
+# 缓存卷挂 /home/gate 下（构建期 chown，命名卷继承挂载点属主）。
+RUN groupadd -g 10001 gate \
+ && useradd -m -u 10001 -g gate -s /usr/sbin/nologin gate \
+ && mkdir -p /home/gate/.npm /home/gate/.nuget/packages \
+ && chown -R gate:gate /home/gate
+
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ca-certificates nodejs npm \
  && rm -rf /var/lib/apt/lists/*
 
 # ---- 构建期烘焙 NuGet 包（backend 两个 csproj 都要 restore）----
-# NUGET_PACKAGES 指到镜像内目录；运行期命名卷挂 /root/.nuget/packages，由 entrypoint 播种。
+# NUGET_PACKAGES 指到镜像内目录；运行期命名卷挂 /home/gate/.nuget/packages，由 entrypoint 播种。
 COPY backend/ /tmp/backend-src/
 ENV NUGET_PACKAGES=/opt/nuget-baked
 RUN if [ -f /tmp/backend-src/DemoApi.csproj ]; then \
@@ -48,6 +55,7 @@ ENV PATH="/opt/frontend-deps/node_modules/.bin:${PATH}"
 WORKDIR /workspace
 
 # ---- entrypoint：播种前端依赖 + NuGet 包到各自命名卷 ----
+# 播种目标 /home/gate/...（非 root 运行，/root 下不可写）；脚本本身归 root（不可被篡改），gate 只执行。
 RUN printf '%s\n' \
     '#!/usr/bin/env bash' \
     'set -euo pipefail' \
@@ -60,7 +68,7 @@ RUN printf '%s\n' \
     '  touch "$MK"' \
     '  echo "[gates] 依赖播种完成"' \
     'fi' \
-    'NP=/root/.nuget/packages' \
+    'NP=/home/gate/.nuget/packages' \
     'NPK=$NP/.seed-complete' \
     'if [ -d "$NP" ] && [ ! -f "$NPK" ] && [ -d /opt/nuget-baked ]; then' \
     '  echo "[gates] 首次播种 NuGet 包..."' \
@@ -72,6 +80,8 @@ RUN printf '%s\n' \
     'exec "$@"' \
     > /usr/local/bin/gates-entrypoint.sh \
  && chmod +x /usr/local/bin/gates-entrypoint.sh
+
+USER gate
 
 ENTRYPOINT ["/usr/local/bin/gates-entrypoint.sh"]
 CMD ["sleep", "infinity"]

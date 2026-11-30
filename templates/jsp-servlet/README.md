@@ -143,7 +143,7 @@ docker compose down -v                     # 用完即销毁
 
 ```bash
 # 以下命令均从模板根目录 templates/jsp-servlet/ 执行
-bash scripts/lint.sh         # 门禁1：静态检查（未配 checkstyle 时退化为编译检查）
+bash scripts/lint.sh         # 门禁1：静态检查（checkstyle:check；仅当项目移除了插件才退化为编译检查）
 bash scripts/build.sh        # 门禁2：构建
 bash scripts/test.sh         # 门禁3：单元测试
 bash scripts/health.sh       # 门禁4：部署后健康检查
@@ -154,7 +154,7 @@ bash scripts/e2e.sh          # 门禁5：端到端（本模板为占位，恒 0�
 
 | 门禁 | 脚本 | 等价命令 | 判定 |
 |---|---|---|---|
-| 静态检查 | `scripts/lint.sh` | `mvn -q -B checkstyle:check`（未配插件则 `mvn -q -B compile`） | exit 0 |
+| 静态检查 | `scripts/lint.sh` | `mvn -q -B checkstyle:check`（pom 已预置 sun_checks 规则；项目移除插件则退化为 `mvn -q -B compile`） | exit 0 |
 | 构建 | `scripts/build.sh` | `mvn -q -B clean package -DskipTests` | exit 0 且产出 `target/ROOT.war` |
 | 单元测试 | `scripts/test.sh` | `mvn -q -B test` | exit 0，`GreetingServiceTest` 全绿 |
 | 健康检查 | `scripts/health.sh` | `curl -fsS http://localhost:8080/health` | HTTP 200 且 body 含 `"status":"ok"` |

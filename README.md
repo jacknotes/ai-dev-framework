@@ -41,7 +41,11 @@ ai-dev-framework/
 │   ├── 01-开发规范文档.md              # 交付物1：框架"宪法"（角色/流水线/门禁/隔离）
 │   ├── 02-复用与GitHub推送指南.md      # 交付物2：框架复用方式 + 推送 GitHub 步骤
 │   ├── 03-AI全闭环落地方案.md          # 交付物3：角色分工决策 + 闭环 + 隔离环境落地方案
-│   └── 04-门禁与命令契约.md            # 交付物4：五入口契约 + 可选 perf 入口 + 角色对照表
+│   ├── 04-门禁与命令契约.md            # 交付物4：五入口契约 + 可选 perf 入口 + 角色对照表
+│   └── 05-维护知识手册.md              # 维护者知识按需查阅（四个坑复盘/版本同步机制/发版顺序）
+├── .github/
+│   ├── dependabot.yml                  # Actions 依赖自动升级提醒（钉版 SHA 后由它提醒跟进）
+│   └── workflows/                      # CI：框架自检 / 模板流水线 / 文档同步
 ├── prompts/                           # 交付物5：11个角色提示词（9规范角色+2隐形角色）
 │   ├── 00-orchestrator.md             #   编排器
 │   ├── 01-pm.md                       #   需求/PM
@@ -133,6 +137,7 @@ powershell -ExecutionPolicy Bypass -File tools\new-project.ps1 -Name 我的项�
 | 复用 / 推 GitHub | [`docs/02-复用与GitHub推送指南.md`](docs/02-复用与GitHub推送指南.md) |
 | 角色分工决策、闭环、隔离方案 | [`docs/03-AI全闭环落地方案.md`](docs/03-AI全闭环落地方案.md) |
 | 改门禁 / 懂五入口契约 | [`docs/04-门禁与命令契约.md`](docs/04-门禁与命令契约.md) |
+| 维护者知识（四个坑复盘、版本同步机制、发版顺序） | [`docs/05-维护知识手册.md`](docs/05-维护知识手册.md) |
 | 隔离环境（Docker，推荐） | [`deploy/docker/README.md`](deploy/docker/README.md) |
 | 隔离环境（无 Docker） | [`deploy/local/README.md`](deploy/local/README.md) |
 | 角色提示词模板 | [`prompts/`](prompts/) |

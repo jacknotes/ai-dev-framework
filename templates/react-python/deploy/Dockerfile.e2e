@@ -17,11 +17,18 @@ FROM mcr.microsoft.com/playwright:v1.44.0-jammy
 ENV DEBIAN_FRONTEND=noninteractive \
     CI=1
 
+# ---- 非 root 运行用户（v1.6.1 加固）----
+# pwuser 是官方 playwright 镜像自带的非 root 用户（uid 1000，浏览器已授权）。
+# e2e 执行器会运行来自 tests/e2e 的用例代码，降权可限制其影响面。
+RUN chown -R pwuser:pwuser /tests 2>/dev/null || true
+
 # 构建期装测试运行器（版本与基础镜像的浏览器保持一致）
 RUN npm install -g @playwright/test@1.44.0 \
  && npm cache clean --force
 
 WORKDIR /tests
+
+USER pwuser
 
 # 校验：1) 运行器可用 2) 全局包装在预期位置
 RUN npx --no-install playwright --version \
@@ -44,7 +51,8 @@ RUN printf '%s\n' \
     'fi' \
     'exec "$@"' \
     > /usr/local/bin/e2e-entrypoint.sh \
- && chmod +x /usr/local/bin/e2e-entrypoint.sh
+ && chmod +x /usr/local/bin/e2e-entrypoint.sh \
+ && chown root:root /usr/local/bin/e2e-entrypoint.sh
 
 ENTRYPOINT ["/usr/local/bin/e2e-entrypoint.sh"]
 CMD ["sleep", "infinity"]

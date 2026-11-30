@@ -35,6 +35,8 @@ services:
     working_dir: /zap/wrk
     volumes:
       - ./..:/zap/wrk
+    # v1.6.1 降权：zap(uid 1000) 是官方镜像自带的非 root 用户（家目录即 /zap/wrk）
+    user: "1000:1000"
     security_opt: [no-new-privileges:true]
     deploy:
       resources:

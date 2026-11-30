@@ -359,10 +359,12 @@ Write-Host "`n==> [6/8] 门禁脚本吞码写法" -ForegroundColor Cyan
 #   a) 命令替换 $(... || true) —— 只为在 set -e 下捕获输出，后续显式判断结果
 #   b) if/循环分支里的 exit 0 —— 正常成功路径
 # 只拦截"把整条命令的失败变成脚本成功"的写法。
+# v1.6.1 修复盲区：行首/行尾/行中的 `|| true` 都要拦——此前只拦行首形式，
+# `docker rmi x || true` 这种行尾写法会漏报（自检声称覆盖 `cmd || true` 但实际做不到）。
 $swallowPatterns = @(
     ';\s*exit\s+0\s*$',     # cmd; exit 0
     '&&\s*exit\s+0\s*$',    # cmd && exit 0
-    '^\s*\|\|\s*true'       # 裸 || true
+    '\|\|\s*true\s*(#.*)?$' # 任意位置的 || true（行首裸写或 cmd || true 行尾）
 )
 $swallowFound = @()
 foreach ($f in $allSh) {
@@ -389,6 +391,24 @@ if ($swallowFound.Count -gt 0) {
     Add-Result '吞码' '门禁脚本吞码' $false ($swallowFound -join ' | ')
 } else {
     Add-Result '吞码' '无真吞码写法（命令替换内的 || true 已放行）' $true
+}
+
+# ---------- 6.5 AGENTS.md 注入体积门禁（v1.6.1 新增）----------
+# AGENTS.md 会被自动注入每个智能体的上下文，每次会话都计费。
+# 历史教训：docs/03 §8 记录过"瘦身到 98 行"，随后内容只增不减回涨到 285 行——
+# 没有门禁看住它，瘦身成果必然被下次增补吃掉。这里设硬上限：超限即失败。
+# 维护者知识（事故复盘、机制细节）应移入 docs/05-维护知识手册.md 按需读取，
+# AGENTS.md 只留指针。
+Write-Host "`n==> [6.5] AGENTS.md 注入体积" -ForegroundColor Cyan
+$agentsMd = Join-Path $FrameworkRoot 'AGENTS.md'
+if (Test-Path $agentsMd) {
+    $agentsLines = (Get-Content $agentsMd).Count
+    $AGENTS_MAX_LINES = 170
+    Add-Result '注入体积' "AGENTS.md 行数 <= $AGENTS_MAX_LINES（当前 $agentsLines）" ($agentsLines -le $AGENTS_MAX_LINES) $(if ($agentsLines -gt $AGENTS_MAX_LINES) {
+        "AGENTS.md 已回涨到 $agentsLines 行（上限 $AGENTS_MAX_LINES）。每次会话都注入它，超限=全体智能体多付 token。维护知识请移入 docs/05-维护知识手册.md，此处只留指针"
+    } else { '体积受控' })
+} else {
+    Add-Result '注入体积' 'AGENTS.md 存在' $false '缺失：框架仓库须知文件不存在'
 }
 
 # ---------- 7. shebang + bash -n 语法 ----------

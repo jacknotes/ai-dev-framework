@@ -7,7 +7,8 @@ import react from '@vitejs/plugin-react'
 export default defineConfig({
   plugins: [react()],
   server: {
-    host: '0.0.0.0',
+    // 只绑回环地址：与仓库约定一致（服务端口不对局域网暴露）。
+    host: '127.0.0.1',
     port: 3000,
     proxy: {
       '/api': {

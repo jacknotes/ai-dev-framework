@@ -22,6 +22,15 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PIP_BREAK_SYSTEM_PACKAGES=1 \
     npm_config_verify_deps_before_run=false
 
+# ---- 非 root 运行用户（v1.6.1 加固）----
+# 门禁执行器挂载整个项目源码，root 运行意味着任何被测代码里的安装钩子
+# 都以 root 跑。降权到专用用户；缓存卷挂在 /home/gate 下（构建期 chown，
+# 命名卷首次挂载会继承挂载点目录的属主，卷内文件归 gate 所有）。
+RUN groupadd -g 10001 gate \
+ && useradd -m -u 10001 -g gate -s /usr/sbin/nologin gate \
+ && mkdir -p /home/gate/.npm /home/gate/.cache/pip \
+ && chown -R gate:gate /home/gate
+
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       python3 python3-pip python3-venv curl ca-certificates git \
@@ -53,6 +62,8 @@ RUN if [ -f /tmp/backend-src/requirements.txt ]; then \
       pip3 install --no-cache-dir -r /tmp/backend-src/requirements-dev.txt; \
     fi; \
     rm -rf /tmp/backend-src
+
+USER gate
 
 # ---- entrypoint：把镜像内预装的依赖播种到 data volume ----
 # /work 是宿主目录的 bind mount（无 node_modules），且运行期没有外网，

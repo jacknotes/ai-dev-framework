@@ -57,7 +57,8 @@ services:
       dockerfile: Dockerfile
     networks: [sandbox]
     ports:
-      - "127.0.0.1:13000:80"
+      # 容器内 nginx 以非 root 运行监听 8080（见 frontend/Dockerfile）
+      - "127.0.0.1:13000:8080"
     depends_on:
       backend:
         # 后端健康后再起前端，避免首屏 502
@@ -65,15 +66,16 @@ services:
     security_opt: [no-new-privileges:true]
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:rw,noexec,nosuid,size=32m
       # Nginx 临时目录必须在可写层
-      - /var/cache/nginx
+      - /var/cache/nginx:rw,noexec,nosuid,size=32m
+      - /var/run:rw,noexec,nosuid,size=8m
     deploy:
       resources:
         limits: { cpus: "0.5", memory: 128M }
         reservations: { cpus: "0.1", memory: 32M }
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -94,8 +96,10 @@ services:
     volumes:
       - ../:/workspace
       - frontend-node-modules:/workspace/frontend/node_modules
-      - npm-cache:/root/.npm
-      - nuget-cache:/root/.nuget/packages
+      - npm-cache:/home/gate/.npm
+      - nuget-cache:/home/gate/.nuget/packages
+    # v1.6.1 降权：门禁执行器不再以 root 跑（uid 见 Dockerfile.gates 的 gate 用户）
+    user: "10001:10001"
     security_opt: [no-new-privileges:true]
     deploy:
       resources:

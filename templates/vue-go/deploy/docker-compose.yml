@@ -39,9 +39,16 @@ services:
       dockerfile: Dockerfile
     networks: [sandbox]
     ports:
-      - "127.0.0.1:13000:80"
+      # 容器内 nginx 以非 root 运行监听 8080（见 frontend/Dockerfile）
+      - "127.0.0.1:13000:8080"
     depends_on: [backend]
     security_opt: [no-new-privileges:true]
+    # v1.6.1 加固：只读根文件系统（nginx 非 root 运行，pid/error 写 /tmp）
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+      - /var/cache/nginx:rw,noexec,nosuid,size=32m
+      - /var/run:rw,noexec,nosuid,size=8m
     deploy:
       resources:
         limits: { cpus: "0.5", memory: 256M }
@@ -65,7 +72,9 @@ services:
     volumes:
       - ../:/workspace
       - frontend-node-modules:/workspace/frontend/node_modules
-      - npm-cache:/root/.npm
+      - npm-cache:/home/gate/.npm
+    # v1.6.1 降权：门禁执行器不再以 root 跑（uid 见 Dockerfile.gates 的 gate 用户）
+    user: "10001:10001"
     security_opt: [no-new-privileges:true]
     deploy:
       resources:
