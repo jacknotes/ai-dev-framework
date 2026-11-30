@@ -16,3 +16,8 @@ backend/*.exe
 *.log
 tmp/
 .DS_Store
+
+# 编排器/回滚脚本的运行时状态（scripts/rollback.sh snapshot 会写）
+# 不进仓库：它是"本机当前快照是哪个"的本地标记，提交它会让流水线的自动补提交
+# 把内部状态混进业务历史（docs/00 §2 的自动补提交逻辑会扫到工作区脏）。
+.rollback-stamp

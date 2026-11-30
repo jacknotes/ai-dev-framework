@@ -9,7 +9,13 @@
 #
 # 端口说明：默认不发布到宿主机（internal 网络下发布端口在不同 Docker 版本行为不一致），
 # 健康检查与 e2e 一律走 `docker compose exec` 在容器内执行，保证"真隔离"。
-# 如需浏览器访问，加 --profile publish 并看 deploy/docker/README.md 的说明。
+#
+# 如需本机浏览器访问，叠加 override 文件（默认零发布这条不变量不变）：
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.publish.yml up -d
+#   前端 http://127.0.0.1:13000   后端 http://127.0.0.1:18080
+# 为什么用 override 而不是 `profiles:`：compose 的 profiles 是服务级开关，
+#   给 backend 打 profile 会让它在默认 up 时被整个排除，健康检查与门禁就找不到它了。
+#   我们只想追加 ports，不想改变"哪些服务被启动"，所以用独立覆盖文件。
 
 name: react-python-sandbox
 

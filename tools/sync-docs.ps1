@@ -358,7 +358,21 @@ if (-not (Test-Path $ChangelogPath)) {
 # ---------------------------------------------------------------- README 覆盖度
 # 这一项只报告、不自动修：往目录地图里自动插行会写出读不懂的文案，
 # "看起来对但说不通"的文档比缺失更糟。语义补充由 agent 完成（见 AGENTS.md §3）。
-if ($readmeText) {
+#
+# 只在【框架仓库】里做这项检查。
+# 为什么：本检查的判据是"README 的目录地图必须提到仓库里每个资产"，
+#   这个约定只有框架仓库的 README 才有——它是一张资产清单。
+#   生成的项目继承的是【模板 README】（讲 frontend/backend/scripts 的目录结构），
+#   但 new-project 又往项目里放了 pipeline/ prompts/ tools/ .githooks/ 等框架资产，
+#   于是本检查会在项目里报一堆"README 未提及 prompts/xxx"——项目一推送就被 pre-push 拦住。
+#   实测确认过这个误拦（生成 react-python 项目后直接跑 sync-docs，exit=1）。
+#   判据用"是否存在 templates/ 目录"：那是框架仓库独有的（项目生成时不会复制它）。
+$isFrameworkRepo = Test-Path (Join-Path $Root 'templates')
+if (-not $isFrameworkRepo) {
+    Write-Host "  提示：当前是【项目仓库】（无 templates/），跳过 README 目录地图检查" -ForegroundColor DarkGray
+    Write-Host "        该项只适用于框架仓库——项目 README 讲的是代码结构，不是资产清单。" -ForegroundColor DarkGray
+}
+if ($readmeText -and $isFrameworkRepo) {
     $targets = New-Object System.Collections.ArrayList
     $excludeTop = @('.git', 'sandbox', 'node_modules', '.local-env')
 

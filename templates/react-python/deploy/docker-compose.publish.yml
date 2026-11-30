@@ -1,0 +1,23 @@
+# React + Python 模板 — 本机调试用端口发布覆盖文件
+#
+# 为什么是独立文件而不是在主 compose 里写 `profiles:`：
+#   compose 的 `profiles` 是【服务级】开关，给 backend 打上 profile 会让它在
+#   默认 `docker compose up` 时被整个排除——健康检查、门禁、CI 全都找不到它。
+#   我们只想"发布端口"，不想"改变哪些服务被启动"，所以用 override 文件：
+#   服务定义完全不变，只追加 ports。
+#
+# 用法（默认零发布，只有显式加这个文件才发布端口）：
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.publish.yml up -d
+#   前端 http://127.0.0.1:13000   后端 http://127.0.0.1:18080
+#
+# 端口只绑 127.0.0.1：本机用户能访问，局域网进不来。
+# 隔离防的是"生产与局域网"，不是"本机用户"——这也是框架既定的可访问性约定。
+
+services:
+  backend:
+    ports:
+      - "127.0.0.1:18080:8000"
+
+  frontend:
+    ports:
+      - "127.0.0.1:13000:80"

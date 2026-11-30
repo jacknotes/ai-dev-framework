@@ -65,13 +65,40 @@ Say "    目标目录可用 ✔" Green
 # ---------- 2. 复制 ----------
 Say "`n==> [2/6] 复制模板" Cyan
 
-New-Item -ItemType Directory -Force -Path $Path | Out-Null
-Copy-Item (Join-Path $tplDir '*') $Path -Recurse -Force
-# 复制隐藏文件（.gitignore / .dockerignore / .gitattributes）
-Get-ChildItem $tplDir -File -Force | ForEach-Object {
-    Copy-Item $_.FullName (Join-Path $Path $_.Name) -Force
+# 复制模板时必须排除本地构建产物。
+# 为什么：模板目录里会残留跑过门禁后的产物（__pycache__/*.pyc、*.tsbuildinfo 等），
+# 它们被 .gitignore 忽略、不入库，但 Copy-Item 是按【文件系统】复制的，会一并带走。
+# 后果很具体：新项目拿到别人的增量编译缓存 → `tsc -b` 判定"已是最新"而跳过类型检查
+# → build 门禁假绿；Python 侧则是 3.12 镜像里混入 3.14 字节码。
+$artifactDirs = @('__pycache__', 'node_modules', 'dist', 'coverage', '.pytest_cache',
+                  '.ruff_cache', '.mypy_cache', 'bin', 'obj', 'target', '.gradle',
+                  'test-results', 'playwright-report', '.venv', 'venv')
+$artifactFiles = @('*.pyc', '*.pyo', '*.tsbuildinfo', '*.class', '*.jar', '*.war',
+                   '*.dll', '*.pdb', '*.exe', '*.trx', '.coverage', '*.log')
+$skippedArtifacts = 0
+
+function Copy-Tree {
+    param([string]$Source, [string]$Dest)
+    New-Item -ItemType Directory -Force -Path $Dest | Out-Null
+    foreach ($item in Get-ChildItem $Source -Force) {
+        if ($item.PSIsContainer) {
+            if ($artifactDirs -contains $item.Name) { $script:skippedArtifacts++; continue }
+            Copy-Tree -Source $item.FullName -Dest (Join-Path $Dest $item.Name)
+        } else {
+            $isArtifact = $false
+            foreach ($pat in $artifactFiles) {
+                if ($item.Name -like $pat) { $isArtifact = $true; break }
+            }
+            if ($isArtifact) { $script:skippedArtifacts++; continue }
+            Copy-Item $item.FullName (Join-Path $Dest $item.Name) -Force
+        }
+    }
 }
-Say "    已复制 ✔" Green
+
+New-Item -ItemType Directory -Force -Path $Path | Out-Null
+# 模板内容（含隐藏文件）：用递归复制以跳过构建产物
+Copy-Tree -Source $tplDir -Dest $Path
+Say "    已复制 ✔（跳过 $skippedArtifacts 项本地构建产物）" Green
 
 # ---------- 2b. 注入框架通用资产（CI / 隔离环境 / 脚手架）----------
 Say "`n==> [3/6] 注入框架资产（CI / 隔离环境 / 脚手架）" Cyan
@@ -131,6 +158,34 @@ if (Test-Path $hooksSrc) {
     Say "    .githooks/（$hn 个钩子）" Green
 } else {
     Say "    !! .githooks/ 缺失，新项目将没有 BOM 与文档同步防线" Yellow
+}
+
+# 工具脚本：pre-push 钩子依赖 tools/sync-docs.ps1
+# 为什么必须复制（真实缺陷，此前漏了）：
+#   .githooks/pre-push 在找不到 tools/sync-docs.ps1 时会 `echo 跳过` + exit 0，
+#   而 new-project 只复制 .githooks/ 不复制 tools/，于是生成的项目里
+#   "推送前文档同步"这道防线【永远空转】，却还在生成报告里打印"已启用"。
+#   这与框架反复批判的"文件存在但没启用"是同一类问题，只是换成了"钩子存在但脚本缺失"。
+# sync-docs.ps1 用 $PSScriptRoot/.. 定位仓库根，随 tools/ 落到项目里即可正确工作；
+# 新项目还没有 tag 时它会输出"仓库还没有 v* 标签，跳过"，不会误拦首次推送。
+$toolsSrc = Join-Path $FrameworkRoot 'tools'
+if (Test-Path $toolsSrc) {
+    $toolsDst = Join-Path $Path 'tools'
+    New-Item -ItemType Directory -Force -Path $toolsDst | Out-Null
+    # 只复制项目真正需要的工具，不搬框架专属脚本（new-project / verify-framework 属于框架自身）
+    $toolFiles = @('sync-docs.ps1', 'run.ps1')
+    $copied = @()
+    foreach ($tf in $toolFiles) {
+        $s = Join-Path $toolsSrc $tf
+        if (Test-Path $s) { Copy-Item $s (Join-Path $toolsDst $tf) -Force; $copied += $tf }
+    }
+    if ($copied.Count -gt 0) {
+        Say "    tools/（$($copied -join ', ')）" Green
+    } else {
+        Say "    !! tools/ 未复制任何脚本，pre-push 的文档同步将空转" Yellow
+    }
+} else {
+    Say "    !! tools/ 缺失，pre-push 的文档同步将空转" Yellow
 }
 
 # 脚手架：AGENTS.md / .gitattributes / CHANGELOG / 项目约定
