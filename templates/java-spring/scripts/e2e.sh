@@ -60,8 +60,16 @@ if ! command -v npx >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "[e2e] 执行：npx playwright test（工作目录：$E2E_DIR）"
-if ! ( cd "$E2E_DIR" && npx playwright test ); then
+# Playwright 需要可用的 baseURL；未注入则明确失败而不是静默跳过
+# （与 react-python / dotnet 同款守卫：静默跳过会让"没配置目标"看起来像"没用例"）
+if [ -z "${TEST_BASE_URL:-}" ]; then
+  echo "!! 未设置 TEST_BASE_URL，无法确定被测目标" >&2
+  echo "   隔离环境下应为 http://frontend（容器网络内服务名）" >&2
+  exit 1
+fi
+
+echo "[e2e] 执行：npx playwright test（工作目录：$E2E_DIR，目标：${TEST_BASE_URL}）"
+if ! ( cd "$E2E_DIR" && npx --no-install playwright test ); then
   echo "[e2e] 失败：存在未通过的 e2e 用例" >&2
   exit 1
 fi

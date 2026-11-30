@@ -269,14 +269,23 @@ jobs:
       # ---- health：docker compose up --wait 成功 = healthcheck 已通过 ----
       #（5 套模板 backend 均定义 healthcheck）。再跑 scripts/health.sh 收集契约
       # 退出码，探活位置按栈能力选择，两个分支都是真实探测：
-      #   有 gates 服务：容器内打点 http://backend:8000（零端口，服务名直连，
+      #   有 gates 服务：容器内打点 http://backend:<栈内部端口>（零端口，服务名直连，
       #     gates 容器内自带 curl）；
       #   无 gates：宿主机打点 compose 已发布的 127.0.0.1:18080（4 套老模板
       #     的既定端口发布语义；jsp-servlet 的 health.sh 同样接受 PORT）。
+      # 端口必须按栈取：5 套模板 backend 内部端口并不相同——jsp-servlet 是 8080
+      #   （tomcat 基镜像），其余是 8000。旧版这里硬编码 8000，jsp 在 gates 容器内
+      #   会去打 backend:8000（无人监听），门禁必然失败且报错伪装成"服务未启动"。
       - name: 门禁 health（gates 容器内，探 backend 服务名）
         if: steps.services.outputs.has-gates == 'true'
-        run: docker compose $COMPOSE_ARGS exec -T gates bash -lc \
-          'HEALTH_HOST=backend PORT=8000 bash scripts/health.sh'
+        run: |
+          case "${{ needs.detect-stack.outputs.backend }}" in
+            jsp) INTERNAL_PORT=8080 ;;
+            *)   INTERNAL_PORT=8000 ;;
+          esac
+          echo "[health] 容器内探活：backend:${INTERNAL_PORT}"
+          docker compose $COMPOSE_ARGS exec -T gates bash -lc \
+            "HEALTH_HOST=backend PORT=${INTERNAL_PORT} bash scripts/health.sh"
 
       - name: 门禁 health（宿主机，探 compose 已发布的 127.0.0.1:18080）
         if: steps.services.outputs.has-gates != 'true'
@@ -452,10 +461,17 @@ jobs:
       # health 门禁两条分支都是真实探测，理由与 integration-e2e 相同：
       # 有 gates 服务 → 容器内打点服务名；无 gates → 宿主机打点已发布的
       # 127.0.0.1:18080（主 compose 的既定端口发布语义）。
+      # 容器内端口按栈取（jsp-servlet 内部是 8080），理由同 integration-e2e。
       - name: 门禁 health（gates 容器内，探 backend 服务名）
         if: steps.services.outputs.has-gates == 'true'
-        run: docker compose $COMPOSE_ARGS exec -T gates bash -lc \
-          'HEALTH_HOST=backend PORT=8000 bash scripts/health.sh'
+        run: |
+          case "${{ needs.detect-stack.outputs.backend }}" in
+            jsp) INTERNAL_PORT=8080 ;;
+            *)   INTERNAL_PORT=8000 ;;
+          esac
+          echo "[health] 容器内探活：backend:${INTERNAL_PORT}"
+          docker compose $COMPOSE_ARGS exec -T gates bash -lc \
+            "HEALTH_HOST=backend PORT=${INTERNAL_PORT} bash scripts/health.sh"
 
       - name: 门禁 health（宿主机，探 compose 已发布的 127.0.0.1:18080）
         if: steps.services.outputs.has-gates != 'true'

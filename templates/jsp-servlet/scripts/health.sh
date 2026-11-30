@@ -13,6 +13,7 @@
 # 用法：
 #   bash scripts/health.sh                       # 默认 http://localhost:8080
 #   PORT=9090 bash scripts/health.sh             # 覆盖端口
+#   HEALTH_HOST=backend bash scripts/health.sh   # 容器网络内按 compose 服务名探活
 #   HEALTH_URL=http://10.0.0.5:8080/health bash scripts/health.sh
 #   bash scripts/health.sh --wait                # 启动场景：轮询等待就绪
 # ============================================================================
@@ -23,8 +24,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 # ---------- 参数 ----------
+# HEALTH_HOST：容器网络内用 compose 服务名（如 backend）；宿主机调试用默认 localhost。
+#   若忽略它，CI 的 gates 容器里会去打 localhost —— 那里没有服务，门禁必然失败。
+HOST="${HEALTH_HOST:-localhost}"
 PORT="${PORT:-8080}"
-HEALTH_URL="${HEALTH_URL:-http://localhost:${PORT}/health}"
+HEALTH_URL="${HEALTH_URL:-http://${HOST}:${PORT}/health}"
 WAIT_MODE=0
 WAIT_TIMEOUT="${WAIT_TIMEOUT:-90}"   # 秒；与 compose 的 start_period 对齐
 
@@ -34,7 +38,7 @@ for arg in "$@"; do
         -h|--help)
             printf '用法: bash scripts/health.sh [--wait]\n'
             printf '  --wait    轮询等待服务就绪（最多 WAIT_TIMEOUT 秒，默认 90）\n'
-            printf '环境变量: PORT（默认 8080）、HEALTH_URL、WAIT_TIMEOUT\n'
+            printf '环境变量: PORT（默认 8080）、HEALTH_HOST（默认 localhost）、HEALTH_URL、WAIT_TIMEOUT\n'
             exit 0
             ;;
         *)
