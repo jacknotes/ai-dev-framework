@@ -433,13 +433,28 @@ if (-not (Test-Path $pipeJs)) {
         '脚本内出现 meta 定义：DSH 要求 meta 由工具参数提供，内联会导致加载失败'
     } else { '' })
 
-    # (b) 禁止裸 || true 吞码（与 .sh 同一铁律；这里只拦"整条命令"的写法）
+    # (b) 禁止裸 || true 吞码（与 .sh 同一铁律）。
+    # 检测难点：这个模式既可能出现在【会被执行的 shell 片段】里（真缺陷），
+    #   也可能出现在【解释该缺陷的注释/文档文字】里（不是缺陷）。
+    # 旧版正则会把后者也抓出来——本仓库注释里恰好有一句
+    #   "绝不用 <双竖线> true 吞掉 commit 失败"，于是自检误报了自己。
+    # 判据改为：只看【反引号包起来的模板字符串内部】，且该行不是注释。
+    # 注意：本段注释里不能出现反引号，否则会干扰本文件自身的字符串解析。
     $jsSwallow = @()
     $jsLines = $jsText -split "`n"
     for ($i = 0; $i -lt $jsLines.Count; $i++) {
         $l = $jsLines[$i]
+        # 跳过纯注释行
         if ($l -match '^\s*//') { continue }
-        if ($l -match '`[^`]*\|\|\s*true[^`]*`') { $jsSwallow += "L$($i+1): $($l.Trim())" }
+        # 去掉行尾 // 注释后再判断（避免代码后跟注释被一起算进来）
+        $code = ($l -replace '\s//.*$', '')
+        # 找出所有反引号字符串片段，只在其中匹配
+        foreach ($m in [regex]::Matches($code, '`([^`]*)`')) {
+            if ($m.Groups[1].Value -match '\|\|\s*true') {
+                $jsSwallow += "L$($i+1): $($l.Trim())"
+                break
+            }
+        }
     }
     Add-Result '语法' 'pipeline.workflow.js 无裸 || true' ($jsSwallow.Count -eq 0) $(if ($jsSwallow.Count -gt 0) { $jsSwallow -join ' | ' } else { '' })
 

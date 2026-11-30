@@ -52,8 +52,11 @@
 // ============================================================
 
 // ---------- 可调参数 ----------
-const MAX_RETRY = 2;                 // 每轮门禁最多重试次数（docs/04 §3；v2 从 3 降到 2，
-                                     // 因为聚合失败清单让每轮修复信息更全，轮次本身可以少）
+// MAX_GATE_ROUNDS = 门禁总轮数（1 次初始执行 + N 次修复后重跑）。
+//   历史缺陷：旧版是 `const MAX_RETRY = 2` 配 `attempts = 1; while (attempts < MAX_RETRY)`，
+//   循环条件实际只成立一次 → 只修 1 轮，与"最多重试 2 次"的字面语义差一轮（off-by-one）。
+//   改成显式总轮数，名字与用法一致，不再靠读循环条件反推。
+const MAX_GATE_ROUNDS = 3;           // 1 次初始 + 2 次修复重跑（docs/04 §3）
 const MAX_REVIEW_LOOP = 2;           // 评审驳回的局部修复循环上限
 const ROOT = (args && args.projectRoot) || ".";
 
@@ -129,9 +132,28 @@ if (!TEAM) {
 log(`[团队] ${teamKey} — ${TEAM.desc}`);
 const skipped = [];
 
+// ---------- 入口校验：需求不能为空 ----------
+// 旧版直接用 `${args.requirement}` 拼提示词：
+//   args 为 undefined → 抛 TypeError，整个 workflow 以未捕获异常结束，
+//     拿不到结构化 {ok:false}（与其它所有失败路径的返回形态不一致，调用方无法归因）；
+//   args 为 {} → 提示词变成"原始需求：undefined"，PM 会照着 undefined 编一份需求文档，
+//     然后架构/编码/门禁全跑通并返回 ok:true —— 交付了一个没人要的东西。
+// 这里一次性收口成 REQ，后续统一使用。
+const REQ = String((args && args.requirement) || "").trim();
+if (!REQ) {
+  return {
+    ok: false,
+    at: "启动",
+    reason: "缺少 args.requirement（需求为空不得启动流水线：空需求会让 PM 编造需求文档，最终交付无人要的产物）",
+    nextAction: "在工具参数里提供 requirement 后重跑",
+  };
+}
+
 // ---------- 预拆任务（可选）----------
 // args.tasks 提供时，feature/full 档跳过架构师兼拆解，任务清单直接从这里来。
 // 用于"需求已拆好"的场景（人工拆解或上游系统拆解），再省一次拆解开销。
+// 注意：这里只做初步过滤，paths 的兜底必须在 STACK 画像解析之后（见下方归一化），
+//   否则会把空 paths 带进开发提示词，退化成"只允许修改：涉及目录"（等于没有约束）。
 let preTasks = null;
 if (args && Array.isArray(args.tasks) && args.tasks.length > 0) {
   preTasks = args.tasks.filter((t) => t && t.id && t.title);
@@ -199,10 +221,16 @@ const GATES_SCHEMA = {
         properties: {
           script: { type: "string" },
           exitCode: { type: "number" },
+          // skipped：脚本自述"没有可跑的用例，故未验证"。必须是执行器显式回报的
+          // 结构化字段，不能由编排器去猜 summary 里的中文关键词——旧版就是这么做的，
+          // 执行器只要把摘要概括成"执行完成，退出码 0"，关键词全部落空就被判为
+          // passed，交付摘要还会写"全部真实 exit 0"。用自然语言当判据是这里反复
+          // 出错的根源（与 v2.2 修掉的那个布尔假通过是同一类错误）。
+          skipped: { type: "boolean" },
           summary: { type: "string" },
           failures: { type: "array", items: { type: "string" } },
         },
-        required: ["script", "exitCode", "summary", "failures"],
+        required: ["script", "exitCode", "skipped", "summary", "failures"],
         additionalProperties: false,
       },
     },
@@ -256,6 +284,9 @@ ${scriptList}
 3. 每个命令 summary 一句话结论（≤30 字）；若失败，failures 里逐条列出失败的检查项或关键报错行（可先 tail 末 40 行再回报）。
 4. 如果命令不存在或脚本缺失，exitCode 记为 127 或 1，并在 failures 说明（不要记 0）。
 5. ran 数组必须与命令清单一一对应、顺序一致，script 字段与清单【逐字一致】（不要加 bash 前缀）。
+6. skipped 字段：仅当该脚本【明确自述"跳过 / 未配置 / 未发现用例"且 exitCode=0】时填 true，
+   其余情况一律填 false。这是编排器区分"真跑通"与"跳过"的唯一依据；
+   填错等于把跳过伪装成通过——宁可填 false 让它按真实通过显示，并保留原始 summary。
 预算：不读源码、不分析根因、不给出修复建议——那些是修复会话的职责。`,
     Object.assign({ label: `门禁聚合:${scripts.length}项`, schema: GATES_SCHEMA, phase: stageLabel }, optsFor())
   );
@@ -263,7 +294,7 @@ ${scriptList}
   if (!ran) {
     // 执行器无输出/格式错 = 门禁未执行 = 失败（绝不静默放行）
     return scripts.map((s) => ({
-      ok: false, script: s, stageLabel, passed: false, exitCode: -1,
+      ok: false, script: s, stageLabel, passed: false, exitCode: -1, skipped: false,
       summary: "门禁执行器无结构化输出", failures: ["agent 未返回结构化结果"],
     }));
   }
@@ -271,26 +302,29 @@ ${scriptList}
   return scripts.map((s, i) => {
     const item = ran.find((x) => x.script === s) || ran[i];
     if (!item) {
-      return { ok: false, script: s, stageLabel, passed: false, exitCode: -1,
+      return { ok: false, script: s, stageLabel, passed: false, exitCode: -1, skipped: false,
         summary: "执行器未回报该命令", failures: [`缺少 ${s} 的执行结果`] };
     }
     const ok = item.exitCode === 0;
-    return { ok, script: s, stageLabel, passed: ok, exitCode: item.exitCode,
+    // skipped 只可能出现在 exitCode=0 的情况：非 0 就是失败，不存在"失败但跳过"。
+    const skippedFlag = ok && item.skipped === true;
+    return { ok, script: s, stageLabel, passed: ok, exitCode: item.exitCode, skipped: skippedFlag,
       summary: item.summary || "", failures: Array.isArray(item.failures) ? item.failures : [] };
   });
 }
 
-// 编码门禁轮：执行 + 一次聚合修复。返回 { results, attempts }。
+// 编码门禁轮：执行 + 聚合修复。返回 { results, attempts }。
 // v2 变化：一轮收集 lint/build/test 全部失败，一次修复会话拿到完整清单（v1 是逐道独立重试）。
+// rounds 从 1 起：1 = 初始执行；每失败一次 +1 并修复重跑，直到通过或达到 MAX_GATE_ROUNDS。
 async function codingGateRound(stageLabel, repairContext) {
   const scripts = ["scripts/lint.sh", "scripts/build.sh", "scripts/test.sh"];
   let results = await runGates(scripts, stageLabel);
-  let attempts = 1;
-  while (attempts < MAX_RETRY) {
+  let rounds = 1;
+  while (rounds < MAX_GATE_ROUNDS) {
     const bad = results.filter((g) => !g.ok);
     if (bad.length === 0) break;
     const failLines = bad.map((g) => `- [${g.script}] exit=${g.exitCode} ${g.summary}\n  ${g.failures.join("\n  ")}`).join("\n");
-    log(`[门禁] ${stageLabel} 第 ${attempts} 轮失败 ${bad.length} 项，聚合修复后重跑`);
+    log(`[门禁] ${stageLabel} 第 ${rounds} 轮失败 ${bad.length} 项，聚合修复后重跑（上限 ${MAX_GATE_ROUNDS} 轮）`);
     await agent(
       `${repairContext}\n\n上一轮门禁失败，必须修复根因，不得绕过门禁、不得放宽阈值、不得删除测试用例。
 
@@ -302,10 +336,10 @@ ${failLines}
 修复后返回改动摘要。`,
       Object.assign({ label: `聚合修复:${stageLabel}`, phase: stageLabel }, optsForStrong())
     );
-    attempts++;
+    rounds++;
     results = await runGates(scripts, stageLabel);
   }
-  return { results, attempts };
+  return { results, attempts: rounds };
 }
 
 // 任一失败即中断整条流水线（携带可归因的失败清单）
@@ -385,9 +419,24 @@ EXIST_BACKEND: <探测到 backend 目录写 YES，否则 NO>`,
   const parseDirs = (s) => {
     // 支持 [frontend] / [frontend, web] / [] 三种写法
     if (!s || s === "UNKNOWN") return null;
-    const inner = s.replace(/^\[|\]$/g, "").trim();
+    // 必须先剥行尾 YAML 注释。scaffold/stack-profile.md.template 每一行都带注释：
+    //   frontend_dirs: [frontend]   # 前端代码目录（没有前端就是 []）
+    // 旧版不剥注释，实测会把 "[frontend]   # 前端代码目录（没有前端就是 []）"
+    // 解析成 ["frontend]", "#", "前端代码目录（没有前端就是", "[]）"] 四个垃圾目录，
+    // 直接写进开发提示词的"只允许修改：…"，把 AI 引向不存在的路径。
+    // 这正是 v2.4"绝不硬编码、按画像限定目录"被架空的原因。
+    const noComment = String(s).replace(/#.*$/, "").trim();
+    const inner = noComment.replace(/^\[|\]$/g, "").trim();
     if (!inner) return [];
-    return inner.split(/[,\s]+/).map((x) => x.replace(/^["']|["']$/g, "").trim()).filter(Boolean);
+    const parts = inner.split(/[,\s]+/).map((x) => x.replace(/^["']|["']$/g, "").trim()).filter(Boolean);
+    // 白名单校验：目录名只允许路径安全字符。解析出 "#"、"（" 之类的脏值说明
+    // 格式没被正确理解——此时返回 null 走"目录探测"回退，绝不把垃圾传给 AI。
+    const ok = parts.every((p) => /^[A-Za-z0-9._\-\/]+$/.test(p));
+    if (!ok) {
+      log(`[栈画像] ⚠ 目录声明解析出非法值 ${JSON.stringify(parts)}，已忽略并回退到目录探测`);
+      return null;
+    }
+    return parts;
   };
 
   const fe = parseDirs(get("FRONTEND_DIRS"));
@@ -399,10 +448,16 @@ EXIST_BACKEND: <探测到 backend 目录写 YES，否则 NO>`,
   // 优先级：画像声明 > 实际探测 > 默认值。画像与探测冲突时以画像为准但记日志。
   STACK.frontendDirs = fe !== null ? fe : (exFe ? ["frontend"] : []);
   STACK.backendDirs = be !== null ? be : (exBe ? ["backend"] : []);
-  STACK.stack = get("STACK") && get("STACK") !== "UNKNOWN" ? get("STACK") : "unknown";
+  STACK.stack = (() => {
+    // 同样剥注释：画像里写的是 "stack: vue-go   # 技术栈" 这种形式
+    const v = String(get("STACK") || "").replace(/#.*$/, "").trim();
+    return v && v !== "UNKNOWN" ? v : "unknown";
+  })();
   STACK.source = profileFound ? "docs/stack-profile.md" : "目录探测";
 
-  const ds = get("DEFAULT_SCOPE");
+  // 同样必须剥注释：模板写的是 "default_scope: both   # quickfix 档默认可改范围：…"，
+  // 旧版直接与 "both" 严格比较，永远不等 → 静默退回推断，jsp 项目会得到 both 而非 backend。
+  const ds = String(get("DEFAULT_SCOPE") || "").replace(/#.*$/, "").trim();
   if (ds === "frontend" || ds === "backend" || ds === "both") {
     STACK.defaultScope = ds;
   } else {
@@ -421,6 +476,27 @@ EXIST_BACKEND: <探测到 backend 目录写 YES，否则 NO>`,
   log(`[栈画像] 来源=${STACK.source} 栈=${STACK.stack} 前端=${JSON.stringify(STACK.frontendDirs)} 后端=${JSON.stringify(STACK.backendDirs)} 默认范围=${STACK.defaultScope}`);
 }
 
+// ---------- 预拆任务的 paths 归一化（必须在 STACK 解析之后）----------
+// 旧版预拆任务分支完全不过兜底：过滤条件只看 id+title，paths 可缺失，
+// 于是开发提示词里出现"只允许修改：涉及目录"——铁律四（只改职责目录）在提示词层面失效，
+// 编排器既不报错也不告警。这里统一补成画像目录；仍为空则拒绝派发。
+const ALL_DIRS = [...STACK.frontendDirs, ...STACK.backendDirs];
+if (preTasks && preTasks.length > 0) {
+  preTasks = preTasks.map((t) => {
+    const p = Array.isArray(t.paths) ? t.paths.filter((x) => typeof x === "string" && x.trim()) : [];
+    return Object.assign({}, t, { paths: p.length > 0 ? p : ALL_DIRS });
+  });
+  const stillEmpty = preTasks.filter((t) => t.paths.length === 0);
+  if (stillEmpty.length > 0) {
+    return {
+      ok: false,
+      at: "任务拆解",
+      reason: `无法确定任务 ${stillEmpty.map((t) => t.id).join("、")} 的可修改目录（栈画像与目录探测都没给出结果）`,
+      nextAction: "补全 docs/stack-profile.md 的 frontend_dirs / backend_dirs，或在 args.tasks 里显式给出 paths",
+    };
+  }
+}
+
 // 把目录配置注入角色提示词（避免硬编码 frontend/backend）
 function fillDirs(s) {
   const feTxt = STACK.frontendDirs.length ? STACK.frontendDirs.map((d) => d + "/").join("、") : "（本项目无独立前端）";
@@ -433,16 +509,16 @@ phase("需求澄清");
 let requirements = "";
 if (TEAM.pm) {
   requirements = await agent(
-    `${ROLE.pm}\n\n原始需求：${args.requirement}\n\n完成后返回需求文档摘要（含验收标准清单）。`,
+    `${ROLE.pm}\n\n原始需求：${REQ}\n\n完成后返回需求文档摘要（含验收标准清单）。`,
     Object.assign({ label: "需求澄清" }, optsForStrong())
   );
   log(`需求文档产出：${requirements?.slice(0, 200) || "（无输出，需检查）"}`);
   if (!requirements) return { ok: false, at: "需求澄清", reason: "PM 未产出需求文档" };
 } else {
   // quickfix：人类已直接给出明确需求，PM 不参与（省一次智能体调用）
-  requirements = String(args.requirement || "");
+  requirements = REQ;
   skipped.push("需求澄清(PM)");
-  log(`[quickfix] 跳过 PM：需求直接取自 args.requirement`);
+  log(`[quickfix] 跳过 PM：需求直接取自 args.requirement（已校验非空）`);
 }
 
 // ---------- 阶段 1：架构设计 + 任务拆解（合并为一个会话）----------
@@ -483,7 +559,7 @@ if (preTasks) {
     }
     tasks = (Array.isArray(tasks) && tasks.length > 0)
       ? tasks
-      : [{ id: "T1", title: "按需求完成实现", acceptance: String(args.requirement || ""), paths: [...STACK.frontendDirs, ...STACK.backendDirs] }];
+      : [{ id: "T1", title: "按需求完成实现", acceptance: REQ, paths: [...STACK.frontendDirs, ...STACK.backendDirs] }];
     log(`任务拆解：${tasks.length} 个任务（${tasks.map((t) => t.id).join(", ")}）`);
   }
 } else {
@@ -494,6 +570,22 @@ if (preTasks) {
 }
 
 // ---------- 阶段 3：编码（v2 三种模式）----------
+// 编码前先记基线 commit 数：提交校验阶段要据此判断"本次流水线期间是否真的新增了提交"。
+// 旧版没有基线，事后只拿到一个总数，无法判断是否新增——于是 `hasNewCommit` 字段
+// 声明了却从未被赋值（死字段），而注释里写明的"无新 commit 则不可评审"这条判定
+// 实际上从来没生效过：开发什么都没改时 dirty=false、reliable 保持 true，
+// 评审员按 DIFF_RULE 去看 `git diff HEAD~1`，看到的是上一次无关提交并给出 approve。
+const baselineCommitCount = await (async () => {
+  const b = await agent(
+    `你是 git 状态读取执行器。在目录 ${ROOT} 下执行：git rev-list --count HEAD
+只回报一个数字，不要任何解释。若不是 git 仓库或命令失败，回报 ERROR。`,
+    Object.assign({ label: "编码前基线", phase: "编码" }, optsFor())
+  );
+  const m = /(\d+)/.exec(String(b || ""));
+  return m ? parseInt(m[1], 10) : null;
+})();
+log(`[提交] 编码前基线 commit 数=${baselineCommitCount === null ? "未知" : baselineCommitCount}`);
+
 phase("编码");
 const changes = [];   // 每个任务一段简短改动摘要（评审/门禁退回用，不注全文）
 let frontendResult = null;
@@ -637,6 +729,23 @@ COUNT: <第3条命令输出的数字>
     commitState.reliable = false;
     log("[提交] ⚠ 无法判定提交状态（git 不可用？），评审依据未验证");
   }
+
+  // —— 本次是否真的新增了提交 ——
+  // 这是注释里写明的第二条不可评审条件，旧版从未实现（hasNewCommit 是死字段）。
+  // 注意顺序：必须在【自动补提交之后】再比，否则"开发没提交、由编排器补提交"会被误判为无新提交。
+  commitState.baselineCount = baselineCommitCount;
+  if (baselineCommitCount !== null && commitCount !== null) {
+    commitState.hasNewCommit = commitCount > baselineCommitCount;
+  } else {
+    commitState.hasNewCommit = null;
+  }
+  if (commitState.hasNewCommit === false) {
+    commitState.reliable = false;
+    log(`[提交] ⚠ 本次流水线期间没有新增提交（基线 ${baselineCommitCount} → 当前 ${commitCount}）——评审员看到的 diff 可能是上一次无关改动`);
+  } else if (commitState.hasNewCommit === null) {
+    commitState.reliable = false;
+    log("[提交] ⚠ 无法判定本次是否新增提交（基线或当前计数未知），评审依据未验证");
+  }
 }
 
 // ---------- 阶段 4：代码评审（所有档位保留独立验收方——铁律 2）----------
@@ -676,14 +785,17 @@ ${DIFF_RULE}
       if (per.verdict === "reject") {
         reviewOutcome = {
           verdict: "reject",
-          issues: reviewOutcome.issues.concat((per.issues || []).map((i) => Object.assign({ file: t.id }, i))),
+          // 用独立字段 taskId 标注归属。旧版写 Object.assign({ file: t.id }, i)——
+          // i 是 source 且评审几乎总会填 file，于是 t.id 被覆盖，注释想要的
+          // "标注这是哪个任务的问题"根本没发生，人工拿到失败清单后无法知道该退给谁。
+          issues: reviewOutcome.issues.concat((per.issues || []).map((i) => Object.assign({}, i, { taskId: t.id }))),
           summary: (reviewOutcome.summary ? reviewOutcome.summary + "；" : "") + `${t.id}: ${per.summary}`,
           rounds: Math.max(reviewOutcome.rounds, per.rounds),
           review: per.review,
         };
         break; // 有 Critical/High 未清，后面任务等修复后重跑（局部循环已在任务内跑满）
       }
-      reviewOutcome.issues = reviewOutcome.issues.concat(per.issues || []);
+      reviewOutcome.issues = reviewOutcome.issues.concat((per.issues || []).map((i) => Object.assign({}, i, { taskId: t.id })));
       reviewOutcome.summary += (reviewOutcome.summary ? "；" : "") + `${t.id}: ${per.summary}`;
       reviewOutcome.rounds = Math.max(reviewOutcome.rounds, per.rounds);
     }
@@ -721,7 +833,7 @@ if (reviewOutcome && reviewOutcome.verdict === "reject") {
     ok: false,
     at: "代码评审",
     reason: `评审驳回（${reviewOutcome.rounds} 轮局部修复后仍有 Critical/High）：${reviewOutcome.summary}`,
-    failures: reviewOutcome.issues.map((i) => `[${i.severity}] ${i.file || ""} ${i.problem}`),
+    failures: reviewOutcome.issues.map((i) => `[${i.taskId || "-"}][${i.severity}] ${i.file || ""} ${i.problem}`),
     nextAction: "按问题清单人工处理后重跑；或降档为 quickfix 先行热修",
   };
 }
@@ -736,7 +848,18 @@ if (TEAM.qa) {
     `${ROLE.qa}\n\n在隔离 staging 环境执行功能/集成/UI 测试。评审摘要：${review}\n\n完成后返回测试报告结论。`,
     Object.assign({ label: "集成测试" }, optsFor())
   );
-  log(`测试结论：${testReport?.slice(0, 200) || "（无输出）"}`);
+  // 验收角色无输出 = 验收未执行 = 失败。与 PM/架构/开发三处保持一致：
+  // 那些地方早就在 null 时 return {ok:false}，唯独 QA/安全/DevOps 只记一句"（无输出）"就放行。
+  // 触发条件很现实（模型超时/限流/子会话崩溃时 agent() 返回 null），
+  // 后果是"独立验收"这一整环没跑，流水线仍返回 ok:true。
+  if (!testReport) {
+    return {
+      ok: false, at: "集成测试",
+      reason: "QA 智能体无输出（独立验收未执行，不得视为通过）",
+      nextAction: "重跑流水线或人工补做集成测试；写代码的智能体不得自行验收",
+    };
+  }
+  log(`测试结论：${testReport.slice(0, 200)}`);
 } else {
   testReport = "（quickfix 档：跳过独立集成测试智能体）";
   skipped.push("集成测试(QA)");
@@ -753,7 +876,11 @@ if (!gE2E.ok) {
   // 修复预算 + 环境护栏：e2e 失败的典型根因是"staging 未启动"（本次实测 91 请求/7.9M tokens 的教训），
   // 修复智能体不允许自举环境——那属于 deploy/install.ps1 的人类确认流程，不属于修复职责。
   const failLines = gE2E.failures.join("\n");
-  const envFail = /未设置 TEST_BASE_URL|无法确定被测目标|connection refused|ECONNREFUSED|健康检查/i.test(failLines + gE2E.summary);
+  // 只认【连接层】信号。"健康检查"是业务词，旧版把它写进这个正则后，
+  // 任何涉及 /health 端点的 e2e 断言失败（模板用例普遍先探健康检查）
+  // 都会被判成"环境未就绪"→ 不走修复会话、直接把问题丢给人工，
+  // 真实缺陷被伪装成环境问题。业务词不得用于判定环境状态。
+  const envFail = /未设置 TEST_BASE_URL|无法确定被测目标|connection refused|ECONNREFUSED|Could not connect|Failed to connect/i.test(failLines + gE2E.summary);
   if (envFail) {
     return {
       ok: false,
@@ -787,14 +914,15 @@ ${failLines}
   log("[门禁] e2e 重跑通过");
 }
 
-// v2.2 修正门禁判定缺陷：旧版此处无条件 `const gE2EPassed = true`，
-//   导致"脚本跳过并 exit 0"与"用例真跑通 exit 0"在交付摘要里完全无法区分，
-//   摘要还会写"全部真实 exit 0"——把脚本层的诚实（"跳过≠通过"）在编排器层抹平了。
-//   现在区分三态：passed（真跑通）/ skipped（无用例，诚实跳过）/ failed（已在上方 return）。
-//   判定依据：执行器回报的 summary/failures 是否自述"跳过"。这是启发式，
-//   所以把原始 summary 一并带进交付摘要，让人类能看到判定的原始依据。
-const e2eSelfReport = String(gE2E.summary || "") + " " + (gE2E.failures || []).join(" ");
-const e2eSkipped = /未发现 ?e2e ?用例|跳过|skip|未配置/i.test(e2eSelfReport);
+// 三态：passed（真跑通）/ skipped（无用例，诚实跳过）/ failed（已在上方 return）。
+//
+// 判定依据必须是【结构化字段 skipped】，不能是 summary 里的中文关键词。
+// 旧版（v2.2）用 /未发现 ?e2e ?用例|跳过|skip|未配置/ 去匹配执行器写的自由文本：
+//   正向漏判——执行器把摘要概括成"执行完成，退出码 0"时关键词全落空 → 判为 passed，
+//     交付摘要照写"全部真实 exit 0"，正是它注释里声称已修复的那个假通过；
+//   反向误判——真实用例的摘要写"3 passed, 1 skipped"会被降级成 skipped。
+// 用自然语言当判据是这里反复出错的根源，故改为要求执行器显式回报 skipped。
+const e2eSkipped = gE2E.skipped === true;
 const gE2EState = e2eSkipped ? "skipped" : "passed";
 const gE2EPassed = gE2EState === "passed";
 if (e2eSkipped) {
@@ -821,7 +949,19 @@ let perfDetail = "未配置 scripts/perf.sh（可选入口，跳过不等于通�
 只回报 EXISTS 或 ABSENT，不要任何解释。`,
     Object.assign({ label: "性能门禁探测", phase: "性能门禁" }, optsFor())
   );
-  if (/EXISTS/.test(String(probe || ""))) {
+  // 三态探测：EXISTS / ABSENT / UNKNOWN（探测会话失败或无输出）。
+  // 旧版用 /EXISTS/.test(...) 二态判定：探测失败（null/不可解析）会落进"不存在"分支，
+  // 于是在交付摘要里写成"诚实跳过（未配置 perf.sh）"——把"没探到"说成"没有"，
+  // 与事实可能相反。这里把 UNKNOWN 单独标出，绝不冒充"未配置"。
+  const probeText = String(probe || "").trim();
+  const perfExists = /^EXISTS$/m.test(probeText);
+  const perfAbsent = /^ABSENT$/m.test(probeText);
+  if (!perfExists && !perfAbsent) {
+    perfState = "unknown";
+    perfDetail = "性能门禁探测失败（未确认 scripts/perf.sh 是否存在）——未验证，不等于通过";
+    log(`[门禁] ⚠ 性能门禁探测无有效输出，记为 unknown（未验证，不计入通过）`);
+  }
+  if (perfExists) {
     const pr = (await runGates(["scripts/perf.sh"], "性能门禁"))[0];
     if (pr.ok) {
       perfState = "passed";
@@ -848,7 +988,7 @@ let perfDetail = "未配置 scripts/perf.sh（可选入口，跳过不等于通�
         nextAction: "性能指标不达标：退回优化后重跑，或调整 scripts/perf.sh 的阈值（须有依据，不得为变绿而放宽）",
       };
     }
-  } else {
+  } else if (perfAbsent) {
     log("[门禁] 性能门禁：未配置 scripts/perf.sh，诚实跳过（不计为通过）");
   }
 }
@@ -858,10 +998,45 @@ let securityReport = "";
 if (TEAM.security) {
   phase("安全测试");
   securityReport = await agent(
-    `${ROLE.security}\n\n对 staging 环境黑盒扫描（你拿不到源码）。完成后返回安全报告结论。`,
+    `${ROLE.security}\n\n对 staging 环境黑盒扫描（你拿不到源码）。完成后返回安全报告结论。
+【必须显式给出结论行】按下面格式写，缺行视为未完成扫描：
+VERDICT: PASS 或 FAIL
+CRITICAL: <数字>
+HIGH: <数字>
+判定规则：CRITICAL>0 或 HIGH>0 即 FAIL。没有扫描到问题写 PASS / 0 / 0，
+但绝不能因为"没发现问题"就省略这几行——省略会被判为未完成。`,
     Object.assign({ label: "安全测试" }, optsFor())
   );
-  log(`安全结论：${securityReport?.slice(0, 200) || "（无输出）"}`);
+  if (!securityReport) {
+    // 无输出 = 扫描未执行 = 失败。旧版只记"（无输出）"就放行，
+    // 于是 full 档的安全红队一次都没跑，流水线仍返回 ok:true。
+    return {
+      ok: false, at: "安全测试",
+      reason: "安全智能体无输出（扫描未执行，不得视为 0 Critical/High）",
+      nextAction: "重跑 full 档或人工补扫；鉴权/支付/存储变更未经安全验收不得交付",
+    };
+  }
+  // 真正解析结论。旧版把报告原样拼进交付摘要，从不判定——
+  // docs/03 §6.2 把"0 Critical/High"列为门禁，但代码里从来没有这道判定。
+  const secText = String(securityReport);
+  const secVerdict = /VERDICT:\s*(PASS|FAIL)/i.exec(secText);
+  const secCritical = /CRITICAL:\s*(\d+)/i.exec(secText);
+  const secHigh = /HIGH:\s*(\d+)/i.exec(secText);
+  if (!secVerdict) {
+    return {
+      ok: false, at: "安全测试",
+      reason: "安全报告缺少 VERDICT 结论行（未按约定格式给出判定，视为未完成扫描）",
+      nextAction: "要求安全智能体按 VERDICT/CRITICAL/HIGH 三行格式重新出结论",
+    };
+  }
+  if (String(secVerdict[1]).toUpperCase() === "FAIL") {
+    return {
+      ok: false, at: "安全测试",
+      reason: `安全扫描未通过（Critical=${secCritical ? secCritical[1] : "?"}，High=${secHigh ? secHigh[1] : "?"}）`,
+      nextAction: "按安全报告修复后重扫；Critical/High 未清零不得交付",
+    };
+  }
+  log(`安全结论：PASS（Critical=${secCritical ? secCritical[1] : "?"}，High=${secHigh ? secHigh[1] : "?"}）`);
 } else {
   securityReport = "（本次未执行安全红队扫描）";
   skipped.push("安全测试");
@@ -871,7 +1046,7 @@ if (TEAM.security) {
 // ---------- 阶段 8：部署 + 部署门禁 ----------
 let deploy = "";
 let healthPassed = null;
-let rollbackState = { available: false, snapshotted: false, executed: false, ok: null, detail: "未进入部署阶段" };
+let rollbackState = { available: false, snapshotted: false, executed: false, ok: null, probeUnknown: false, detail: "未进入部署阶段" };
 if (TEAM.deploy) {
   // —— 部署前快照（v2.4 新增，回滚的前提）——
   // 为什么必须在这里做：compose 只有 build: 没有 image: 标签，重建会覆盖 :latest，
@@ -884,7 +1059,19 @@ if (TEAM.deploy) {
 只回报 EXISTS 或 ABSENT，不要任何解释。`,
       Object.assign({ label: "回滚能力探测", phase: "部署" }, optsFor())
     );
-    rollbackState.available = /EXISTS/.test(String(probe || ""));
+    // 三态：EXISTS / ABSENT / 未知（探测会话失败或无输出）。
+    // 旧版用 /EXISTS/.test() 二态，探测抖动就会把"有 rollback.sh"误报成"项目未提供该脚本"，
+    // 于是不打快照、部署失败时还给出一句与事实相反的解释（5 套模板其实都提供了它）。
+    // 未知时按【保守】处理：当作可能存在，照常尝试快照——失败也只是记录快照失败，
+    // 绝不会把"没探到"说成"没有"。
+    const probeText = String(probe || "").trim();
+    const rbExists = /^EXISTS$/m.test(probeText);
+    const rbAbsent = /^ABSENT$/m.test(probeText);
+    if (!rbExists && !rbAbsent) {
+      log("[回滚] ⚠ 回滚能力探测无有效输出，按「可能存在」保守处理（照常尝试快照）");
+    }
+    rollbackState.available = rbExists || (!rbExists && !rbAbsent);
+    rollbackState.probeUnknown = !rbExists && !rbAbsent;
     if (rollbackState.available) {
       const snap = await agent(
         `你是部署执行器。在目录 ${ROOT} 下执行一条命令：bash scripts/rollback.sh snapshot
@@ -911,7 +1098,17 @@ if (TEAM.deploy) {
     `${ROLE.devops}\n\n部署已验证产物到 staging，健康检查，产出 runbook。完成后返回部署状态与 runbook 摘要。`,
     Object.assign({ label: "部署 staging" }, optsFor())
   );
-  log(`部署：${deploy?.slice(0, 200) || "（无输出）"}`);
+  if (!deploy) {
+    // 部署智能体无输出 = 部署未确认 = 失败。后面虽还有 health 门禁兜底，
+    // 但"部署根本没执行"与"部署执行了但健康检查失败"是两种不同的故障，
+    // 混为一谈会让人去查错误的根因（旧版就是只记一句"（无输出）"继续跑）。
+    return {
+      ok: false, at: "部署",
+      reason: "DevOps 智能体无输出（部署状态未确认）",
+      nextAction: "确认 staging 部署是否实际执行；未执行则人工执行 deploy/install.ps1",
+    };
+  }
+  log(`部署：${deploy.slice(0, 200)}`);
 
   // —— 部署门禁：真实健康检查（聚合执行器跑单脚本；环境未就绪直接暂停等人，不自举）——
   phase("部署门禁");
@@ -983,9 +1180,13 @@ ${h.failures.join("\n")}
     } else {
       rollbackState.executed = false;
       rollbackState.ok = false;
-      rbDetail = rollbackState.available
-        ? "无可回滚快照（部署前快照未成功）——需人工处理"
-        : "未提供 scripts/rollback.sh——无自动回滚能力，需人工处理";
+      // 三种"不可用"必须分开说：探测失败 ≠ 项目没提供脚本。
+      // 旧版把两者都写成"未提供 scripts/rollback.sh"，可能给出与事实相反的解释。
+      rbDetail = rollbackState.probeUnknown
+        ? "回滚能力探测失败（未确认 scripts/rollback.sh 是否存在），且无可用快照——需人工介入"
+        : rollbackState.available
+          ? "无可回滚快照（部署前快照未成功）——需人工处理"
+          : "未提供 scripts/rollback.sh——无自动回滚能力，需人工处理";
       log(`[回滚] ${rbDetail}`);
     }
 
@@ -1022,7 +1223,9 @@ phase("交付");
 
 // v2.2 交付物存在性校验：旧版只是把文件名数组原样返回，没有任何一项被验证过，
 //   而 docs/03 §6.2 把"交付物齐全"列为门禁。这里用一个低档执行器真实 `test -e`，
-//   把"声称的产物"变成"已验证的产物"。缺失项如实列出，不阻断（交付物缺失是信息，不是门禁失败）。
+//   把"声称的产物"变成"已验证的产物"。
+//   v2.5 修正：旧版这里写"缺失项如实列出，不阻断（交付物缺失是信息，不是门禁失败）"，
+//   与 docs/03 §6.2 把"交付物齐全"列为门禁直接矛盾。现在必需项缺失 / 校验未执行都阻断。
 //
 // v2.3 两处修正（上一版的两个真实缺陷）：
 //   ① 上一版只在 TEAM.deploy 分支里校验 → quickfix 档（最常用）门禁是空的。
@@ -1081,6 +1284,29 @@ ${cmdList}
   if (missingOptional.length) parts.push(`可选缺失 ${missingOptional.join("、")}`);
   if (unverified) parts.push("（执行器无有效输出，未验证）");
   log(`[交付] 产物校验：${parts.join("；")}`);
+
+  // 阻断判定（v2.5 修正）：docs/03 §6.2 把"交付物齐全"列在【门禁】列，
+  // 但旧版注释单方面把它降级为"信息"，missingRequired 非空甚至 unverified 都照样 ok:true，
+  // 于是这道门禁在代码里根本不存在（文档承诺了、代码没做）。
+  // 现在：必需产物缺失 / 校验未执行，一律失败。optional 缺失仍只记录不阻断。
+  if (unverified) {
+    return {
+      ok: false,
+      at: "交付",
+      reason: "交付物校验执行器无有效输出（校验未执行 ≠ 通过）",
+      artifacts: artifactCheck,
+      nextAction: "重跑交付校验；无法确认产物存在时不得交付",
+    };
+  }
+  if (missingRequired.length > 0) {
+    return {
+      ok: false,
+      at: "交付",
+      reason: `必需交付物缺失：${missingRequired.join("、")}`,
+      artifacts: artifactCheck,
+      nextAction: "补齐必需产物后重跑；docs/03 §6.2 把交付物齐全列为门禁，不得跳过",
+    };
+  }
 }
 
 // ---------- 阶段 10.5：git 交付（v2.3 新增，P2）----------
@@ -1102,10 +1328,15 @@ if (GIT_DELIVER) {
 
 步骤：
 1) git add -A
-2) git commit -m "chore(release): ${teamKey} 档流水线交付 ${stamp}" || true
-   —— 若因缺少 user.name/user.email 失败，改用：
+2) 先判断有无改动可提交，再决定是否 commit：
+   if git diff --cached --quiet; then echo SKIP-COMMIT; else git commit -m "chore(release): ${teamKey} 档流水线交付 ${stamp}" && echo OK-COMMIT || echo FAIL-COMMIT; fi
+   —— 若 commit 因缺少 user.name/user.email 失败，改用：
       git -c user.name="ai-pipeline" -c user.email="ai-pipeline@local" commit -m "chore(release): ${teamKey} 档流水线交付 ${stamp}"
-3) git tag ${tagName}
+      成功则 echo OK-COMMIT，失败则 echo FAIL-COMMIT。
+   —— 绝不用 "双竖线 + true" 这类写法吞掉 commit 失败：那样会把 pre-commit 钩子拒绝、
+      index.lock 残留、签名失败等真实错误一并吞掉，编排器据此认为"已提交"，
+      接着把 tag 打在旧 HEAD 上，交付记录与仓库实际状态不符。
+3) 仅在 commit 成功或 SKIP-COMMIT 时执行 git tag ${tagName}
 ${doPush
   ? `4) git push origin HEAD --tags\n   （人类已显式开启 args.gitPush，允许推送）`
   : `4) 【不要推送】不执行任何 git push。`}
@@ -1114,20 +1345,25 @@ ${doPush
 - ${doPush ? "允许且仅允许推送本仓库当前分支与本次 tag。" : "绝不执行 git push / gh pr create / gh release。"}
 - 不切换分支、不 reset、不 force、不删除任何 tag。
 - 回报格式：
-  OK-COMMIT / SKIP-COMMIT（无改动可提交）
-  OK-TAG ${tagName} / FAIL-TAG
+  OK-COMMIT / SKIP-COMMIT（无改动可提交）/ FAIL-COMMIT（提交失败，需给出原因）
+  OK-TAG ${tagName} / FAIL-TAG / SKIP-TAG
   ${doPush ? "OK-PUSH / FAIL-PUSH" : "PUSH-DISABLED"}
   最后一行写 DONE`,
     Object.assign({ label: "git 交付", phase: "交付" }, optsFor())
   );
   const gtext = String(gd || "");
+  const commitFailed = /FAIL-COMMIT/.test(gtext);
   gitDeliver = {
     enabled: true,
-    committed: /OK-COMMIT/.test(gtext),
+    // 必须显式排除 FAIL-COMMIT：旧版只匹配 OK-COMMIT，一旦执行器把失败也标了 OK，
+    // 或同时输出 FAIL-COMMIT，就会误判"已提交"。
+    committed: /OK-COMMIT/.test(gtext) && !commitFailed,
     tag: /OK-TAG/.test(gtext) ? tagName : null,
     pushed: /OK-PUSH/.test(gtext),
     pushRequested: doPush,
-    note: /DONE/.test(gtext) ? "已完成" : "执行器输出不完整，请人工核对 git 状态",
+    note: commitFailed
+      ? "提交失败（FAIL-COMMIT）：tag 可能打在旧 HEAD 上，请人工核对 git log"
+      : /DONE/.test(gtext) ? "已完成" : "执行器输出不完整，请人工核对 git 状态",
   };
   log(`[交付] git：commit=${gitDeliver.committed} tag=${gitDeliver.tag || "无"} push=${gitDeliver.pushRequested ? gitDeliver.pushed : "未启用"}｜${gitDeliver.note}`);
 }
@@ -1137,13 +1373,19 @@ const gateSummary = [
   `build=${gBuild.exitCode}`,
   `test=${gTest.exitCode}`,
   `e2e=${gE2EState === "passed" ? 0 : gE2EState === "skipped" ? "skipped(无用例)" : "?"}`,
-  `perf=${perfState === "passed" ? 0 : "skipped(未配置)"}`,
+  `perf=${perfState === "passed" ? 0 : perfState === "unknown" ? "unknown(探测失败)" : "skipped(未配置)"}`,
   ...(healthPassed !== null ? [`health=0`] : []),
 ].join(" ");
-// 措辞修正：旧版无条件写"全部真实 exit 0"，与 e2e/perf 跳过的事实矛盾
+// 措辞修正：旧版无条件写"全部真实 exit 0"，与 e2e/perf 跳过的事实矛盾。
+// 再修：perf 现在有三态，unknown（探测失败）必须与 skipped（确实没配）分开说，
+//   否则"没探到"会被写成"没配置"，把未知说成已知。
+const e2eTruth = gE2EState === "skipped" ? "诚实跳过（无用例）" : "通过";
+const perfTruth = perfState === "passed" ? "通过"
+  : perfState === "unknown" ? "探测失败（未验证，不等于通过）"
+  : "诚实跳过（未配置 perf.sh）";
 const gateTruth = gE2EState === "passed" && perfState === "passed"
   ? "全部真实 exit 0"
-  : `lint/build/test 真实 exit 0；e2e ${gE2EState === "skipped" ? "诚实跳过（无用例）" : "通过"}；perf ${perfState === "skipped" ? "诚实跳过（未配置 perf.sh）" : "通过"}`;
+  : `lint/build/test 真实 exit 0；e2e ${e2eTruth}；perf ${perfTruth}`;
 // 产物措辞：区分「验证失败」与「未验证」——上一版把 quickfix 的"不适用"说成"未验证"，误导
 const artifactTruth = artifactCheck.unverified
   ? "产物未验证（校验执行器无有效输出）"
