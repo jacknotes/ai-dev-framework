@@ -8,6 +8,17 @@
 
 （暂无未发布变更）
 
+## [1.7.1] - 2026-12-01
+
+> 本节由 `tools/sync-docs.ps1` 从 tag `v1.7.1` 的注释自动生成，**未经人工润色**。
+> 有实质变更请润色文字，但不要改版本号与日期——门禁据此判定。
+
+- 会话合并：提交状态校验并入编码门禁、e2e+perf 同执行器、交付链路三合一（quickfix 8→6、feature 12+2n→10+n 会话）
+- 模型分档：stack-profile 支持 light_model 声明，执行器类会话自动低档计费（最大单项节省杠杆）
+- 注入瘦身：workflow 脚本 76KB→58.6KB；框架 AGENTS.md 8.9KB→2.9KB
+- 修复：gitDeliver 分支 gtext 作用域 ReferenceError；空 git status 输出解析
+- 文档同步：docs/00 会话数表、docs/04 §4.1.3 公式与角色对照表
+
 ## [1.7.0] - 2026-11-30
 
 > 本节由 `tools/sync-docs.ps1` 从 tag `v1.7.0` 的注释自动生成，**未经人工润色**。

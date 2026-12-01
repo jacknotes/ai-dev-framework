@@ -2,7 +2,7 @@
 
 > **框架名称**：AI-Dev-Framework（AI 多智能体协同开发闭环框架）
 <!-- AUTO-SYNC:BEGIN version -->
-> **版本**：v1.7.0 ← 自动同步自最新 git tag（`tools/sync-docs.ps1` 生成，勿手改）
+> **版本**：v1.7.1 ← 自动同步自最新 git tag（`tools/sync-docs.ps1` 生成，勿手改）
 <!-- AUTO-SYNC:END version -->
 > **目标**：让 AI 工具自动完成「编程 → 测试 → 部署 → 交付」，极少人工干预，并形成规范文档。
 > **当模板用（一条命令）**：`powershell -ExecutionPolicy Bypass -File tools\new-project.ps1 -Name 项目名 -Stack react-python -Path D:\ai\项目名`
@@ -225,7 +225,7 @@ powershell -ExecutionPolicy Bypass -File tools\sync-docs.ps1 -Fix
 ---
 
 <!-- AUTO-SYNC:BEGIN status -->
-## 5. 当前状态（v1.7.0）
+## 5. 当前状态（v1.7.1）
 <!-- AUTO-SYNC:END status -->
 
 核心能力均已落地：门禁真实退出码判定 + 失败退回重试、五入口必需契约 + 可选性能入口、CI 技术栈自动分流、
