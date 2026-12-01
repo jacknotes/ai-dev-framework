@@ -24,6 +24,13 @@ docs_dirs: [docs]                # 文档目录
 frontend_stack: {{FRONTEND_STACK}}
 backend_stack: {{BACKEND_STACK}}
 package_manager: {{PACKAGE_MANAGER}}
+
+# ---- 可选：模型分档（token 成本优化）----
+# 编排器在流水线里派大量"执行器类"子会话（门禁执行/校验/探测，占一次 run 的 40-60%），
+# 这些会话只跑命令、搬运文本，用低档模型是单价层面最大的节省杠杆。
+# 格式：provider/model（provider 是 DSH 里注册的 provider id，model 是其下的模型 id）。
+# 不配置 = 执行器会话跟随父会话（强档）模型计费；args.lightModel 显式传入时优先生效。
+# light_model: your-provider/your-lite-model
 ```
 
 **字段说明**：

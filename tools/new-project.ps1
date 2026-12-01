@@ -263,6 +263,7 @@ if (Test-Path $profileSrc) {
               Replace('{{PACKAGE_MANAGER}}', $meta.pm)
     [System.IO.File]::WriteAllText($profileDst, $pc, (New-Object System.Text.UTF8Encoding($false)))
     Say "    docs/stack-profile.md（前端=$feDirs 后端=$beDirs 默认范围=$defaultScope）" Green
+    Say "    提示：在生成的 docs/stack-profile.md 中取消 light_model 注释并填入低档模型，可为流水线执行器类会话省约一半单价" Gray
 } else {
     Say "    !! scaffold/stack-profile.md.template 缺失，跳过栈画像" Yellow
 }
