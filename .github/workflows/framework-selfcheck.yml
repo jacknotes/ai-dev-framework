@@ -34,7 +34,7 @@ jobs:
     name: 框架自检（190 项契约检查）
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # 必须取全量 tag：自检第 8 项以最新 tag 为事实源
           fetch-depth: 0
