@@ -131,7 +131,7 @@ jobs:
       #   jsp-servlet： 仅 JDK 17 + Maven（无 frontend/，pom 声明 release 17）
       - name: 安装 Node 20（存在 frontend/package.json 时）
         if: needs.detect-stack.outputs.frontend == 'node'
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 20
           cache: ${{ needs.detect-stack.outputs.node-cache }}
