@@ -374,7 +374,8 @@ if (-not $isFrameworkRepo) {
 }
 if ($readmeText -and $isFrameworkRepo) {
     $targets = New-Object System.Collections.ArrayList
-    $excludeTop = @('.git', 'sandbox', 'node_modules', '.local-env')
+    # .screenshots 是 IDE/工具截图缓存目录（非仓库资产），不能要求写进 README 目录地图
+    $excludeTop = @('.git', 'sandbox', 'node_modules', '.local-env', '.screenshots')
 
     foreach ($e in (Get-ChildItem $Root -Force | Where-Object { $excludeTop -notcontains $_.Name })) {
         [void]$targets.Add([pscustomobject]@{ Label = $e.Name; Name = $e.Name })

@@ -16,6 +16,8 @@
 .EXAMPLE
     pwsh -File tools/new-project.ps1 -Name 我的项目 -Stack react-python -Path D:\ai\我的项目
     pwsh -File tools/new-project.ps1 -Name demo -Stack vue-go -Path D:\ai\demo -NoGit
+    # 生成时直接配置执行器类会话用的低档模型（写入 docs/stack-profile.md 的 light_model）
+    pwsh -File tools/new-project.ps1 -Name demo -Stack react-python -Path D:\ai\demo -LightModel workbuddy/hy4flash
 #>
 [CmdletBinding()]
 param(
@@ -23,7 +25,8 @@ param(
     [Parameter(Mandatory=$true)][string]$Stack,
     [Parameter(Mandatory=$true)][string]$Path,
     [switch]$NoGit,
-    [string]$FrameworkRoot
+    [string]$FrameworkRoot,
+    [string]$LightModel
 )
 
 $ErrorActionPreference = 'Stop'
@@ -61,6 +64,17 @@ if (Test-Path $Path) {
     }
 }
 Say "    目标目录可用 ✔" Green
+
+if ($LightModel) {
+    $lmNorm = $LightModel.Trim()
+    if ($lmNorm -notmatch '^[A-Za-z0-9._\-]+[/=][A-Za-z0-9._\-]+$') {
+        Say "!! -LightModel 格式无效: $LightModel" Red
+        Say "   期望 provider/model（如 workbuddy/hy4flash）" Yellow
+        exit 1
+    }
+    $LightModel = $lmNorm -replace '=', '/'
+    Say "    低档模型: $LightModel ✔" Green
+}
 
 # ---------- 2. 复制 ----------
 Say "`n==> [2/6] 复制模板" Cyan
@@ -261,9 +275,15 @@ if (Test-Path $profileSrc) {
               Replace('{{FRONTEND_STACK}}', $meta.fe).
               Replace('{{BACKEND_STACK}}', $meta.be).
               Replace('{{PACKAGE_MANAGER}}', $meta.pm)
+    if ($LightModel) {
+        $pc = [regex]::Replace($pc, '(?m)^#\s*light_model:.*$', "# 低档模型（执行器/验收类会话使用；注释下一行可切回父会话模型）`nlight_model: $LightModel")
+    }
     [System.IO.File]::WriteAllText($profileDst, $pc, (New-Object System.Text.UTF8Encoding($false)))
-    Say "    docs/stack-profile.md（前端=$feDirs 后端=$beDirs 默认范围=$defaultScope）" Green
-    Say "    提示：在生成的 docs/stack-profile.md 中取消 light_model 注释并填入低档模型，可为流水线执行器类会话省约一半单价" Gray
+    $lmNote = if ($LightModel) { " 低档模型=$LightModel" } else { "" }
+    Say "    docs/stack-profile.md（前端=$feDirs 后端=$beDirs 默认范围=$defaultScope$lmNote）" Green
+    if (-not $LightModel) {
+        Say "    提示：在生成的 docs/stack-profile.md 中取消 light_model 注释并填入低档模型，或生成时传 -LightModel provider/model，可为流水线执行器类会话省约一半单价" Gray
+    }
 } else {
     Say "    !! scaffold/stack-profile.md.template 缺失，跳过栈画像" Yellow
 }

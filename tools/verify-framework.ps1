@@ -411,6 +411,26 @@ if (Test-Path $agentsMd) {
     Add-Result '注入体积' 'AGENTS.md 存在' $false '缺失：框架仓库须知文件不存在'
 }
 
+# 项目级 AGENTS.md 模板会被注入派生项目的每个子智能体会话（一次 feature 流水线约 10+N 个），
+# 是框架能控制的派生项目最大固定成本；同样设硬上限，防止内容回涨吃掉 token 优化成果。
+$projAgentsTpl = Join-Path $FrameworkRoot 'scaffold\AGENTS.md.template'
+if (Test-Path $projAgentsTpl) {
+    $paText = [System.IO.File]::ReadAllText($projAgentsTpl, [System.Text.Encoding]::UTF8)
+    $paLines = @(Get-Content $projAgentsTpl -Encoding UTF8).Count
+    $PROJ_AGENTS_MAX_LINES = 100
+    $PROJ_AGENTS_MAX_CHARS = 2800
+    Add-Result '注入体积' "scaffold/AGENTS.md.template 行数 <= $PROJ_AGENTS_MAX_LINES（当前 $paLines）" ($paLines -le $PROJ_AGENTS_MAX_LINES) $(if ($paLines -gt $PROJ_AGENTS_MAX_LINES) {
+        "已超过 $PROJ_AGENTS_MAX_LINES 行：派生项目每个会话都会注入它。细节请移入 docs/00-项目约定.md，此处只留指针"
+    } else { '体积受控' })
+    Add-Result '注入体积' "scaffold/AGENTS.md.template 字符数 <= $PROJ_AGENTS_MAX_CHARS（当前 $($paText.Length)）" ($paText.Length -le $PROJ_AGENTS_MAX_CHARS) $(if ($paText.Length -gt $PROJ_AGENTS_MAX_CHARS) {
+        "已超过 $PROJ_AGENTS_MAX_CHARS 字符：超限 = 派生项目全体智能体多付 token。细节请移入 docs/00-项目约定.md"
+    } else { '体积受控' })
+    $paPhOk = ($paText -match '\{\{PROJECT_NAME\}\}') -and ($paText -match '\{\{STACK\}\}')
+    Add-Result '注入体积' 'scaffold/AGENTS.md.template 占位符齐全' $paPhOk $(if ($paPhOk) { '{{PROJECT_NAME}} / {{STACK}} 齐全' } else { '缺少 {{PROJECT_NAME}} 或 {{STACK}}，new-project 替换会失效' })
+} else {
+    Add-Result '注入体积' 'scaffold/AGENTS.md.template 存在' $false '缺失：new-project 将退化为最小 AGENTS.md，无开工引导与门禁契约'
+}
+
 # ---------- 7. shebang + bash -n 语法 ----------
 Write-Host "`n==> [7/8] shebang 与语法检查" -ForegroundColor Cyan
 foreach ($f in $allSh) {

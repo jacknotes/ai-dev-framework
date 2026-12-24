@@ -1,137 +1,60 @@
 # AGENTS.md — {{PROJECT_NAME}}
 
-> 本文件会被 DeepSeek Harness / Claude Code 等工具**自动注入**到每个智能体的上下文。
-> 它是本项目所有 AI 智能体的第一入口。**先读这里，再读 `docs/`。**
-> 为控制每个会话的注入成本，本文件只保留"必须时刻在场"的规则；
-> 环境操作细节、端口表、分步命令都在 `docs/00-项目约定.md`，按需查阅，不要背进上下文。
+> 本文件会被 DeepSeek Harness / Claude Code 等工具**自动注入**到每个智能体（含流水线子智能体）的上下文。
+> 只保留"必须时刻在场"的规则；环境命令、端口表、FAQ 见 `docs/00-项目约定.md`，**按需查阅，不要预读**。
 
 | 项 | 值 |
 |---|---|
 | 项目名 | {{PROJECT_NAME}} |
 | 技术栈 | {{STACK}} |
-| 由框架生成 | AI-Dev-Framework（见 `docs/00-项目约定.md`） |
+| 生成来源 | AI-Dev-Framework（细节见 `docs/00-项目约定.md`） |
 
----
+## 0. 省 token 纪律（每个会话都生效）
 
-## 0. 开工引导协议（用户在此项目会话中说任何话时，先走这四步）
+- **只读与当前任务直接相关的文件/段落**：先用 `rg`/`grep` 定位再局部读取，禁止预读或通读 `docs/`、源码与全仓库。
+- **长产物落文件，短结论进对话**：需求/设计/报告写进 `docs/`，回复只给结论与文件路径，不复述代码或文档全文。
+- 流水线子智能体（预检/门禁执行/评审/修复等）只执行编排器提示词，不执行 §1 的开工引导。
 
-> 目标：用户**不读文档、不跑命令**，纯对话完成开工。你在会话中的职责是引导者。
+## 1. 开工引导协议（仅用户直接对话、且尚未开工时）
 
-**第 1 步「这是什么项目」**：用三句话讲清：项目是什么（读 `docs/requirements.md` 概括）、技术栈与目录职责（见 §3）、有哪些智能体角色可参与。
+1. **介绍**：三句话讲清项目是什么（按需读 `docs/requirements.md`）、技术栈与目录职责（§3）、可用角色。
+2. **选档位**（让用户选，不替他决定）：`quickfix`（单开发+轻量评审，bug/文案）｜`feature`（默认：PM+架构+按任务编码+评审+QA+部署）｜`full`（全角色+安全红队；触碰鉴权/支付/存储、发版前）。
+3. **初始化 git**：无 `.git` 时经用户确认后 `git init` + 首次提交（§5）。
+4. **环境就绪**（强依赖，先于编码）：用 `docker compose -f deploy/docker-compose.yml ps` 检查服务是否 healthy；未就绪先向用户确认，再执行 `powershell -NoProfile -ExecutionPolicy Bypass -File deploy\install.ps1`（或 `deploy/local/` 本机方案，见 `docs/00-项目约定.md` §7）。用户明确说"开始"后才开工。
 
-**第 2 步「推荐团队档位」**：主动推荐并让用户选择（不要替用户决定）：
-quickfix（单开发+轻量评审，bug/文案）｜feature（默认推荐：PM+架构+按任务编码+评审+QA+部署）｜full（全角色+安全红队，触碰鉴权/支付/存储、发版前）。
+## 2. 核心原则与五入口门禁
 
-**第 3 步「初始化 git（必须）」**：没有 git 就没有流水线。检查 `.git` 是否存在；不存在时经用户确认后执行 `git init` + 首次提交（Conventional Commits，见 §7）。
+**写代码的智能体不得验收自己的代码。** 状态以 Git 仓库与 `docs/pipeline-status.md` 为唯一事实源。
 
-**第 4 步「环境就绪检查（强依赖，先于一切编码）」**：检查 `docker compose -f deploy/docker-compose.yml ps` 是否 healthy；未就绪时**先向用户确认**，再执行 `powershell -NoProfile -ExecutionPolicy Bypass -File deploy\install.ps1`（或走 `deploy/local/` 本机方案，细节见 `docs/00-项目约定.md` §7）。就绪标志：用户能在本机访问全部服务（端口全绑 127.0.0.1）。四步完成、用户明确说"开始"后才开工。
+项目根 `scripts/` 下恰好 5 个必需入口，任何 AI / CI 只认它们，`exit 0` 才算通过：
+`lint.sh`（静态检查）｜`build.sh`（构建）｜`test.sh`（单测+覆盖率）｜`health.sh`（部署后健康检查）｜`e2e.sh`（集成/UI）。
 
----
+可选 `scripts/perf.sh`：提供则真实执行；不提供则**诚实跳过**并标注"未验证"——**跳过 ≠ 通过**。
 
-## 1. 一分钟了解本项目
-
-核心思想只有一句：**写代码的智能体，不得验收自己的代码。** 所有状态落在 Git 仓库（不靠智能体记忆），靠五道**真实退出码**门禁推进：
-
-```
-需求 → 架构 → 拆解 → 按任务编码 → 评审 → 集成测试 → 安全 → 性能 → 部署 → 验收 → 交付
-```
-
-**运行 AI 流水线（workflow）必须在本项目目录打开的会话中进行**：
-DSH 给每个子智能体注入"会话所在目录"的 AGENTS.md 指令链——在别的仓库（如框架仓库）里运行，
-所有子智能体都会背错指令、多花一份注入成本。
-
----
-
-## 2. 五入口命令契约（最重要的一节）
-
-项目根 `scripts/` 下**恰好**这 5 个**必需**脚本，任何 AI、任何 CI 都只认它们：
-
-| 入口 | 用途 | 通过条件 |
-|---|---|---|
-| `scripts/lint.sh` | 静态检查 / 格式 | `exit 0` |
-| `scripts/build.sh` | 构建产物 | `exit 0` |
-| `scripts/test.sh` | 单元测试 + 覆盖率 | `exit 0`（阈值内置） |
-| `scripts/health.sh` | 部署后健康检查 | `exit 0` |
-| `scripts/e2e.sh` | 集成 / UI 测试 | `exit 0` |
-
-**可选入口** `scripts/perf.sh`（性能门禁）：提供则真实执行、`exit 0` 才算通过；
-不提供则编排器**诚实跳过**并标注"未验证"——**跳过不等于通过**，交付摘要会写明。
-
-**红线：** `cmd || true` 和 `cmd; exit 0` 式的假通过是本框架唯一不能妥协的禁区——门禁一旦能"假通过"，整套框架退化成角色扮演。换技术栈时只重写这 5 个脚本（详见 `docs/00-项目约定.md` §8）。
-
----
+**红线：** 禁止 `cmd || true`、`cmd; exit 0` 等吞码/假通过写法；门禁不可跳过。
 
 ## 3. 目录职责（改错目录 = 返工）
 
-> **目录布局以 `docs/stack-profile.md` 为准。** 该文件的 YAML 块声明 `frontend_dirs` / `backend_dirs`，
-> 编排器据此限定 AI 的修改范围。本项目若没有前端目录，`frontend_dirs` 就是 `[]`——不要假设 `frontend/` 存在。
-> **改了目录结构必须同步改它**，否则 AI 会改错地方。
+布局以 `docs/stack-profile.md` 的 YAML 为准（`frontend_dirs` / `backend_dirs`，无前端可为 `[]`）；**改目录结构必须同步它**。
 
-| 目录 | 谁可以改 | 内容 |
-|---|---|---|
-| `docs/requirements.md` | PM 智能体 | 需求 + **可测**验收标准 |
-| `docs/architecture.md`<br>`docs/api-spec.yaml` | 架构师智能体 | 技术选型、架构图、**接口契约** |
-| `frontend/` `backend/`（以栈画像为准） | 对应开发智能体 | 实现 + 单元测试 |
-| `tests/` | **仅独立测试/安全智能体** | 集成/UI/性能/安全用例 |
-| `deploy/` | 运维智能体 | 隔离环境 IaC |
-| `scripts/` | 架构师（受控） | 五入口契约 |
-| `docs/pipeline-status.md` | 编排器 | **唯一的状态事实源** |
+- 只改任务/编排器指定的目录；前端不碰 `backend/`，后端不碰 `frontend/`；开发不碰 `tests/`、`scripts/`、`docs/`。
+- 测试智能体只读业务代码；任何智能体不得改测试用例使其变绿、不得降低门槛。
+- 归属：`docs/requirements.md`→PM；`docs/architecture.md`、`docs/api-spec.yaml`、`scripts/`→架构师（受控）；`deploy/`→运维；`docs/pipeline-status.md`→编排器。
 
-硬性规则：前端不碰 `backend/`、后端不碰 `frontend/`；测试智能体只读业务代码；任何智能体不得修改测试用例使其变绿、不得降低门槛。
+## 4. 基线、隔离与红线
 
----
+- 新功能前确认 `bash scripts/lint.sh && bash scripts/build.sh && bash scripts/test.sh` 基线为绿；不绿先修基线。流水线内开发只自测 `scripts/test.sh`，lint/build 与门禁复跑由门禁执行器统一执行。
+- 环境定义在 `deploy/`（Docker 优先，本机降级），是**强依赖**；服务端口全部发布到 `127.0.0.1`。安装前先向用户确认。操作细节见 `docs/00-项目约定.md` §7。
+- **隔离红线**：绝不连生产库/真实用户数据（只用合成数据）；测试环境绝不放生产密钥（只允许 `test_only_password` 这类测试凭证）；绝不自动发布生产（需人工审批）；外部依赖走 Mock。
 
-## 4. 开工前先确认基线是绿的
+## 5. 提交规范与门禁失败处理
 
-```bash
-cat docs/api-spec.yaml && cat docs/pipeline-status.md
-bash scripts/lint.sh && bash scripts/build.sh && bash scripts/test.sh
-```
+- 提交：Conventional Commits `<type>(<scope>): <subject>`，type ∈ `feat|fix|docs|test|refactor|chore|perf|security`；分支 `main`（受保护）← `develop` ← `feature/*`。
+- 门禁失败：看真实报错（如 `bash scripts/lint.sh 2>&1 | tail -40`），**修根因**，不绕过门禁、不放宽阈值、不删测试；三次仍失败则停下，把失败报告写进 `docs/pipeline-status.md` 交给人。
 
-基线不绿就不要开始写新功能——先修基线，否则分不清"是我弄坏的"还是"本来就坏"。
+## 6. 交付标准（DoD）
 
----
+- 五道门禁全绿（或明确标注的诚实跳过）；`docs/` 文档齐全、`docs/pipeline-status.md` 已更新。
+- 无 `|| true` 式吞码；只读仓库即可从零重建环境。
 
-## 5. 隔离环境（一句话版，操作细节见 `docs/00-项目约定.md` §7）
-
-环境定义在 `deploy/`（Docker 优先，本机降级），是**强依赖**：未就绪不编码。
-所有服务端口发布到 **127.0.0.1**——隔离防的是"生产与局域网"，不是"本机用户"；验收时你必须能打开页面、连数据库。
-安装前**先向用户确认**，再执行一键安装（`deploy\install.ps1`）。
-
----
-
-## 6. 隔离红线（违反即严重事故）
-
-1. **绝不连生产库/真实用户数据。** 只用合成数据。
-2. **绝不在测试环境注入生产密钥。** 只允许 `test_only_password` 这类测试凭证。
-3. **绝不自动发布生产。** 生产发布必须人工审批。
-4. **外部依赖走 Mock**，不打真实第三方（支付/短信）。
-
----
-
-## 7. 提交规范
-
-```
-<type>(<scope>): <subject>
-type: feat | fix | docs | test | refactor | chore | perf | security
-scope: frontend | backend | docs | deploy | scripts | ci
-```
-
-分支：`main`（受保护）← `develop` ← `feature/*`
-
----
-
-## 8. 遇到门禁失败怎么办
-
-1. `bash scripts/lint.sh 2>&1 | tail -40` 看真实报错（脚本末行就是结论），不要猜。
-2. **修复根因**，不绕过门禁、不放宽阈值、不删测试用例。
-3. 三次仍失败 → 停止，把失败报告写进 `docs/pipeline-status.md`，交给人。
-
----
-
-## 9. 交付标准（DoD）
-
-- [ ] 五道门禁全绿
-- [ ] `docs/` 下需求/架构/测试/运维文档齐全，`docs/pipeline-status.md` 已更新
-- [ ] 没有 `|| true` 这类吞码写法
-- [ ] 任何人只读仓库就能从零重建环境
+> 流水线：在**本项目目录**打开的会话中运行 `pipeline/pipeline.workflow.js`（`projectRoot="."`），不要在别的仓库运行。角色全文见 `prompts/`，按需查阅。
